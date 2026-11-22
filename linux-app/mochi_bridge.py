@@ -31,7 +31,7 @@ PROJECT_CONFIGS = [
     ("sekretariat", "Best Office (Sekretariat)", "https://best-office.brilian.dev/", "https://office.best-operational.id/", "http://127.0.0.1:8000"),
     ("best-finance", "Best Finance", "", "https://finance.best-operational.id/", "http://127.0.0.1:8000"),
     ("best-warehouse", "Best Warehouse", "", "https://warehouse.best-operational.id/", "http://127.0.0.1:8000"),
-    ("keuangan", "Keuangan Pribadi", "", "", "http://127.0.0.1:3000"),
+    ("best-cyber", "Best Cyber", "", "", "http://127.0.0.1:8000"),
 ]
 
 
@@ -183,7 +183,7 @@ def git_info(path):
 
 
 def gitstatus():
-    paths = [PROJECT_ROOT / name for name in ("best-cso", "best-arsip", "keuangan", "hermes-coucou")]
+    paths = [PROJECT_ROOT / name for name in ("best-cso", "best-arsip", "best-cyber", "hermes-coucou")]
     return git_info(max(paths, key=git_mtime))
 
 

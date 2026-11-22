@@ -28,6 +28,7 @@ backend integrasi **Hermes Agent**.
 - **Catatan cepat** — `qs ... ipc call qbot note` (mis. `Mod+N`) membuka kolom teks di capsule; Enter simpan, Esc tutup.
 - **Alert dev server** — notifikasi saat `serve` atau `npm run dev` mati sendiri.
 - **HUD sistem** — volume, brightness, charger, baterai lemah (20/10/5%), dan perangkat Bluetooth tampil sebentar di capsule.
+- **Interview Assist** — popup di pojok layar yang mendengarkan lawan bicara (audio Zoom/Meet atau mikrofon), mentranskrip dengan Whisper lokal, lalu menulis saran jawaban berdasarkan profil/CV di `~/.config/hermes-coucou/interview_profile.md`. Buka dari Sistem → Tools → Interview. Popup bisa digeser dan diperkecil; transkrip tersimpan di `~/.local/share/hermes-coucou/interviews/`.
 - **Terjemah layar** — drag robot dari panel ke dekat teks: paragraf terdekat dibaca dengan OCR (tesseract) lalu diterjemahkan LLM Hermes. Bahasa OCR diatur lewat `HERMES_COUCOU_OCR_LANGS` (default `eng+spa`).
 - **Perintah suara** — "halo qbot, buka chromium dan buka youtube": dikenali lokal, dijalankan, dan dibalas dengan suara.
 - **Now Playing + lirik** — saat Spotify diputar island jadi mini player (cover berputar, baris lirik aktif, visualizer); tab **Musik** berisi cover, kontrol, dan lirik tersinkron dari [LRCLIB](https://lrclib.net) (hanya judul, artis, durasi yang dikirim).
@@ -105,6 +106,10 @@ qs -p $QBOT ipc call qbot theme nord     # zinc, catppuccin, tokyonight, gruvbox
 qs -p $QBOT ipc call qbot sound false    # matikan efek suara
 qs -p $QBOT ipc call qbot mood dance     # coba ekspresi (sleepy, sweat, dance, …); "" = otomatis
 qs -p $QBOT ipc call qbot status         # state QBot sebagai JSON
+qs -p $QBOT ipc call qbot chat           # buka/tutup chat Claude
+qs -p $QBOT ipc call qbot ask "pertanyaan"  # buka chat Claude dan langsung bertanya
+qs -p $QBOT ipc call qbot interview        # buka/tutup popup Interview Assist
+qs -p $QBOT ipc call qbot interviewrec     # mulai/stop rekaman interview
 ```
 
 Contoh keybind Niri (`~/.config/niri/config.kdl`, di dalam `binds { }`):
@@ -164,7 +169,37 @@ python3 linux-app/agent_hooks_install.py --uninstall  # lepas entri QBot saja
   keputusan izin, tersimpan di `~/.local/share/hermes-coucou/activity.json`.
 - Hook/plugin tidak pernah menahan agent: timeout 0,4 dtk, error ditelan,
   selalu sukses walau QBot mati. Izin tetap dijawab di terminal.
-- Logo ada di `linux-app/assets/` (diambil dari tema ikon lokal).
+- Logo ada di `linux-app/assets/` (diambil dari tema ikon lokal); maskot crab
+  Claude di `linux-app/assets/characters/claude.svg`.
+- **Limit Claude** di tab Agent: bar pemakaian *Sesi* (jendela 5 jam) dan
+  *Minggu* (7 hari) beserta hitung mundur reset, plus notifikasi saat melewati
+  75% dan 90%. Sumbernya statusline Claude Code (`linux-app/claude_statusline.py`,
+  dipasang installer bila belum ada statusLine lain), yang menyimpan data terakhir
+  di `~/.local/share/hermes-coucou/claude_limits.json`. Hanya untuk akun Pro/Max,
+  dan baru terisi setelah respons pertama di sesi Claude Code.
+
+### Chat dengan Claude (Mod+Shift+C)
+
+Island bisa menjadi panel chat Claude: `Mod+Shift+C` (atau klik crab Claude di tab
+Agent) membuka panel, `Enter` mengirim, `Esc` menutup (percakapan tetap ada,
+tombol **Baru** memulai dari awal). Jawaban di-stream dengan Markdown dan blok
+kode, crab mengangguk selama Claude menjawab, dan tombol **Salin** muncul saat
+jawaban di-hover. Bila panel ditutup sebelum jawaban selesai, hasilnya muncul
+sebagai notifikasi.
+
+Di belakangnya tiap pesan menjalankan `claude -p` (stream-json, lanjut lewat
+`--resume`) memakai login Claude Code yang sudah ada. Konteksnya sengaja ramping
+(`--safe-mode`, tanpa MCP/skill, system prompt pendek, hanya WebSearch/WebFetch):
+sekitar 2 ribu token per giliran, bukan ~120 ribu seperti sesi Claude Code penuh.
+Chat ini tidak bisa membaca file atau menjalankan perintah, dan tidak dilaporkan
+sebagai sesi agent (`COUCOU_CHAT=1` membuat `claude_hook.py` diam). Batas sesi
+ikut diperbarui dari `rate_limit_event` tiap jawaban.
+
+Keybind Niri:
+
+```kdl
+Mod+Shift+C { spawn "qs" "-p" "/path/ke/linux-app/HermesMochi.qml" "ipc" "call" "qbot" "chat"; }
+```
 
 ### Notifikasi ke HP (ntfy, opsional)
 

@@ -87,6 +87,26 @@ class ReadTextTest(unittest.TestCase):
         self.assertEqual(text, "near")
         self.assertFalse(Path(seen["image"]).exists())
 
+    def test_on_captured_runs_after_grim_before_ocr(self):
+        order = []
+
+        def fake_run(cmd, **kwargs):
+            order.append(cmd[0])
+            if cmd[0] == "grim":
+                Path(cmd[-1]).write_bytes(b"x")
+                return subprocess.CompletedProcess(cmd, 0)
+            return subprocess.CompletedProcess(cmd, 0, stdout=HEADER)
+
+        read_text_near(10, 10, (0, 0, 1920, 1080), lambda: order.append("captured"), run=fake_run)
+        self.assertEqual(order, ["grim", "captured", "tesseract"])
+
+    def test_translator_reports_reading_after_capture(self):
+        events = []
+        translator = ScreenTranslator(events.append, reader=lambda x, y, b, captured: (captured(), "Hi")[1],
+                                      llm=lambda m: iter(["Hai"]))
+        translator._run(1, 2, (0, 0, 10, 10), 3)
+        self.assertEqual([e.get("state") or e.get("text") for e in events], ["reading", "working", "Hai", "done"])
+
 
 class TranslatorTest(unittest.TestCase):
     def _run(self, reader, llm):

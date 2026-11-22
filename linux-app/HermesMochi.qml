@@ -29,9 +29,9 @@ PanelWindow {
     WlrLayershell.keyboardFocus: kbdMode ? WlrKeyboardFocus.Exclusive
         : ((islandExpanded && !isNotifying) || notifyType === "request") ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
-    implicitWidth: 720
+    implicitWidth: claudeChat ? 860 : 720
     // Kartu permintaan bisa tinggi; area transparan tetap click-through (mask = capsule).
-    implicitHeight: ((islandExpanded && !isNotifying) || notifyType === "request") ? 420 : 64
+    implicitHeight: claudeChat ? 480 : (((islandExpanded && !isNotifying) || notifyType === "request") ? 420 : 64)
     color: "transparent"
 
     // Input region mengikuti badan island saja (terbuka maupun tertutup): area
@@ -44,8 +44,8 @@ PanelWindow {
     property bool kbdMode: false             // island dibuka lewat hotkey, fokus keyboard eksklusif
     // Fokus eksklusif dilepas begitu tidak ada lagi panel atau kartu yang terbuka;
     // tanpa ini QBot terus menahan keyboard setelah kartu izin dijawab.
-    onIslandExpandedChanged: if (!islandExpanded && !quickNote && notifyType !== "request" && notifyType !== "approval") kbdMode = false
-    onNotifyTypeChanged: if (notifyType !== "request" && notifyType !== "approval" && !islandExpanded && !quickNote) kbdMode = false
+    onIslandExpandedChanged: if (!islandExpanded && !quickNote && !claudeChat && notifyType !== "request" && notifyType !== "approval") kbdMode = false
+    onNotifyTypeChanged: if (notifyType !== "request" && notifyType !== "approval" && !islandExpanded && !quickNote && !claudeChat) kbdMode = false
     property bool isNotifying: false
     property string notifyType: "" // "done" | "approval"
     property string activeTab: "notes" // Default tab Catatan; dipulihkan dari settings saat dimuat
@@ -114,6 +114,10 @@ PanelWindow {
             property int ntfyDelay: 60        // detik menunggu sebelum dikirim ke HP
             property string greetedDay: ""    // hari terakhir ringkasan harian ditampilkan
             property bool voice: true         // dengarkan "halo qbot" dari mikrofon
+            property string interviewSource: "system"   // system (Zoom/Meet) | mic (tatap muka)
+            property bool interviewAuto: true
+            property int interviewTop: 80     // posisi popup interview (margin layer-shell)
+            property int interviewRight: 24
         }
     }
 
@@ -191,6 +195,83 @@ PanelWindow {
             property var history: []
             property var daily: ({})
         }
+    }
+
+    // Limit pemakaian Claude (sesi 5 jam & mingguan), ditulis claude_statusline.py
+    // tiap statusline Claude Code diperbarui: {updated, model, five_hour, seven_day}.
+    property var claudeLimits: null
+    property bool claudeLimitsSeen: false     // muatan pertama tidak memicu peringatan
+    property var claudeLimitAlerted: ({})     // key -> {reset, level} yang sudah diperingatkan
+    FileView {
+        id: claudeLimitsFile
+        path: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/hermes-coucou/claude_limits.json"
+        printErrors: false
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            let data = null;
+            try { data = JSON.parse(text()); } catch (e) { return; }
+            // Chat di island juga memperbarui limit (rate_limit_event); jangan ditimpa data lama.
+            if (root.claudeLimits && (data.updated || 0) < (root.claudeLimits.updated || 0)) return;
+            root.claudeLimits = data;
+            root.checkClaudeLimitAlert(!root.claudeLimitsSeen);
+            root.claudeLimitsSeen = true;
+        }
+    }
+    // File ditulis ulang secara atomik (inode baru), jadi watcher bisa terlepas.
+    Timer {
+        interval: 30000
+        repeat: true
+        running: true
+        onTriggered: claudeLimitsFile.reload()
+    }
+
+    function limitResetMs(win) {
+        if (!win || win.resets_at === undefined || win.resets_at === null) return 0;
+        let v = win.resets_at;
+        if (typeof v === "number") return v < 1e12 ? v * 1000 : v;
+        let t = Date.parse(v);
+        return isNaN(t) ? 0 : t;
+    }
+    // Persen terpakai (0–100); 0 bila jendelanya sudah lewat waktu reset, -1 bila tak ada data.
+    function limitPercent(win) {
+        if (!win) return -1;
+        let reset = limitResetMs(win);
+        if (reset && reset <= Date.now()) return 0;
+        return Math.max(0, Math.min(100, Math.round(Number(win.used_percentage) || 0)));
+    }
+    function limitColor(pct) {
+        return pct >= 90 ? "#ef4444" : (pct >= 75 ? "#f59e0b" : "#d97757");
+    }
+    function limitResetText(win) {
+        let reset = limitResetMs(win);
+        if (!reset) return "";
+        let min = Math.ceil((reset - Date.now()) / 60000);
+        if (min <= 0) return "sudah reset";
+        if (min < 60) return "↻ " + min + " mnt";
+        if (min < 24 * 60) return "↻ " + Math.floor(min / 60) + "j " + (min % 60) + "m";
+        let d = new Date(reset);
+        return "↻ " + ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"][d.getDay()] + " "
+               + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    }
+    // Peringatan sekali per jendela reset saat pemakaian melewati 75% lalu 90%.
+    function checkClaudeLimitAlert(silent) {
+        let labels = {five_hour: "Sesi 5 jam", seven_day: "Mingguan"};
+        let alerted = Object.assign({}, claudeLimitAlerted);
+        for (let key in labels) {
+            let win = claudeLimits ? claudeLimits[key] : null;
+            let pct = limitPercent(win);
+            let level = pct >= 90 ? 90 : (pct >= 75 ? 75 : 0);
+            let reset = limitResetMs(win);
+            let prev = alerted[key];
+            if (!level || (prev && prev.reset === reset && prev.level >= level)) continue;
+            alerted[key] = {reset: reset, level: level};
+            if (!silent)
+                showNotification("info", {source: "claude", title: "Limit Claude " + pct + "%",
+                                          detail: labels[key] + " · " + limitResetText(win),
+                                          color: limitColor(pct), expression: "sweat"});
+        }
+        claudeLimitAlerted = alerted;
     }
 
     Timer {
@@ -311,7 +392,7 @@ PanelWindow {
     property bool hudDim: false
     property bool hudAlert: false             // alert tetap tampil walau aplikasi fullscreen
     property bool hudArmed: false             // keadaan awal hanya dicatat, bukan ditampilkan
-    readonly property bool hudOn: hudVisible && !islandExpanded && !isNotifying && !quickNote
+    readonly property bool hudOn: hudVisible && !islandExpanded && !isNotifying && !quickNote && !claudeChat
 
     // Catatan cepat: hotkey -> capsule jadi kolom teks, Enter simpan, Esc tutup (draf tetap ada).
     property bool quickNote: false
@@ -319,6 +400,7 @@ PanelWindow {
 
     function openQuickNote() {
         if (notifyType === "approval" || notifyType === "request") return "ada kartu izin yang menunggu";
+        if (claudeChat) closeClaudeChat();
         if (quickNote) {
             closeQuickNote();
             return "ok";
@@ -369,9 +451,205 @@ PanelWindow {
         onTriggered: root.closeQuickNote()
     }
 
+    // CHAT CLAUDE: hotkey -> island jadi panel chat. Tiap pesan menjalankan `claude -p`
+    // (stream-json) dan melanjutkan percakapan lewat --resume. Konteks dibuat ramping
+    // (safe-mode, tanpa MCP/skill, system prompt pendek) agar hemat limit: ~2 rb token
+    // per giliran, bukan ~120 rb seperti sesi Claude Code penuh.
+    property bool claudeChat: false
+    property bool chatBusy: false
+    property bool chatStreaming: false        // sedang menerima blok teks jawaban
+    property bool chatUnread: false           // jawaban selesai saat panel tertutup
+    property string chatSessionId: ""
+    property string chatStderr: ""
+    property bool chatGotResult: false
+    property bool chatStopped: false
+
+    function stopClaudeChat() {
+        if (!chatBusy) return;
+        chatStopped = true;
+        chatProcess.signal(15);
+    }
+    readonly property string claudeBin: Quickshell.env("HOME") + "/.local/bin/claude"
+    readonly property string chatSystemPrompt: "Kamu Claude, diakses lewat dynamic island QBot di desktop Arch Linux "
+        + "(Niri/Wayland) milik pengguna. Jawab dalam Bahasa Indonesia, ringkas dan langsung ke inti karena panelnya "
+        + "kecil. Pakai Markdown sederhana (paragraf pendek, daftar, blok kode) bila membantu. Kamu bisa mencari di "
+        + "web (WebSearch/WebFetch) bila perlu info terbaru, tapi tidak bisa membaca file atau menjalankan perintah."
+
+    ListModel { id: chatModel }   // {role: user | assistant | tool | error, text}
+
+    function toggleClaudeChat() {
+        if (claudeChat) {
+            closeClaudeChat();
+            return "ok";
+        }
+        return openClaudeChat();
+    }
+
+    function openClaudeChat() {
+        if (notifyType === "approval" || notifyType === "request") return "ada kartu izin yang menunggu";
+        if (quickNote) closeQuickNote();
+        islandExpanded = false;
+        isNotifying = false;
+        notifyType = "";
+        hudVisible = false;
+        chatUnread = false;
+        claudeChat = true;
+        kbdMode = true;
+        Qt.callLater(() => { claudeChatField.forceActiveFocus(); chatList.positionViewAtEnd(); });
+        return "ok";
+    }
+
+    function closeClaudeChat() {
+        claudeChat = false;
+        kbdMode = false;
+        islandCapsule.forceActiveFocus();
+        quickNoteRelease.restart();   // kartu izin yang tertahan muncul setelah keyboard dilepas
+    }
+
+    function newClaudeChat() {
+        stopClaudeChat();
+        chatModel.clear();
+        chatSessionId = "";
+        claudeChatField.forceActiveFocus();
+    }
+
+    function sendClaudeChat() {
+        let text = claudeChatField.text.trim();
+        if (!text || chatBusy) return;
+        claudeChatField.text = "";
+        chatModel.append({role: "user", text: text});
+        chatBusy = true;
+        chatStreaming = false;
+        chatGotResult = false;
+        chatStopped = false;
+        chatStderr = "";
+        let args = [claudeBin, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                    "--safe-mode", "--strict-mcp-config", "--disable-slash-commands",
+                    "--tools", "WebSearch,WebFetch", "--system-prompt", chatSystemPrompt];
+        if (chatSessionId) args.push("--resume", chatSessionId);
+        args.push("--", text);
+        chatProcess.command = args;
+        chatProcess.running = true;
+        chatList.positionViewAtEnd();
+    }
+
+    function chatAppendText(delta) {
+        let last = chatModel.count - 1;
+        if (last >= 0 && chatModel.get(last).role === "assistant")
+            chatModel.setProperty(last, "text", chatModel.get(last).text + delta);
+        else
+            chatModel.append({role: "assistant", text: delta});
+    }
+
+    // Pecah jawaban Markdown jadi potongan teks dan blok kode (```), karena Text Markdown
+    // Qt salah menghitung tinggi blok kode. Pagar yang belum ditutup (masih di-stream)
+    // dianggap blok kode sampai akhir.
+    function chatSegments(md) {
+        let out = [], buf = [], inCode = false;
+        let lines = String(md || "").split("\n");
+        for (let i = 0; i < lines.length; i++) {
+            if (/^\s*```/.test(lines[i])) {
+                out.push({code: inCode, text: buf.join("\n")});
+                buf = [];
+                inCode = !inCode;
+                continue;
+            }
+            buf.push(lines[i]);
+        }
+        out.push({code: inCode, text: buf.join("\n")});
+        return out.filter(seg => seg.text.trim() !== "");
+    }
+
+    function chatToolLabel(block) {
+        let input = block.input || {};
+        if (block.name === "WebSearch") return "Mencari di web: " + (input.query || "…");
+        if (block.name === "WebFetch") return "Membuka " + (input.url || "halaman");
+        return "Memakai " + block.name;
+    }
+
+    function handleChatLine(line) {
+        let d;
+        try { d = JSON.parse(line); } catch (e) { return; }
+        if (d.session_id) chatSessionId = d.session_id;
+        if (d.type === "stream_event" && d.event) {
+            let e = d.event;
+            if (e.type === "content_block_start" && e.content_block && e.content_block.type === "text") {
+                chatStreaming = true;
+                // Blok teks baru setelah pemakaian tool menjadi gelembung jawaban baru.
+                let last = chatModel.count - 1;
+                if (last < 0 || chatModel.get(last).role !== "assistant") chatModel.append({role: "assistant", text: ""});
+            } else if (e.type === "content_block_delta" && e.delta && e.delta.type === "text_delta") {
+                chatAppendText(e.delta.text || "");
+            } else if (e.type === "content_block_stop") {
+                chatStreaming = false;
+            }
+        } else if (d.type === "assistant" && d.message && d.message.content) {
+            for (let i = 0; i < d.message.content.length; i++) {
+                let block = d.message.content[i];
+                if (block.type === "tool_use" || block.type === "server_tool_use")
+                    chatModel.append({role: "tool", text: chatToolLabel(block)});
+            }
+        } else if (d.type === "rate_limit_event" && d.rate_limit_info && d.rate_limit_info.unifiedWindows) {
+            let w = d.rate_limit_info.unifiedWindows;
+            let lim = {updated: Date.now(), model: claudeLimits ? (claudeLimits.model || "") : ""};
+            for (let key of ["five_hour", "seven_day"]) {
+                if (!w[key]) continue;
+                let u = Number(w[key].utilization) || 0;
+                lim[key] = {used_percentage: u <= 1 ? u * 100 : u, resets_at: w[key].resetsAt};
+            }
+            claudeLimits = lim;
+            checkClaudeLimitAlert(false);
+        } else if (d.type === "result") {
+            chatGotResult = true;
+            if (d.is_error) chatModel.append({role: "error", text: String(d.result || "Claude mengembalikan error")});
+        }
+    }
+
+    function finishClaudeChat(exitCode) {
+        chatBusy = false;
+        chatStreaming = false;
+        Qt.callLater(() => chatList.positionViewAtEnd());
+        if (chatStopped) {
+            if (chatModel.count > 0) chatModel.append({role: "tool", text: "Dihentikan"});
+        } else if (!chatGotResult) {
+            chatModel.append({role: "error", text: chatStderr || ("claude keluar dengan kode " + exitCode)});
+        }
+        let last = chatModel.count > 0 ? chatModel.get(chatModel.count - 1) : null;
+        if (!claudeChat && last && last.role === "assistant") {
+            chatUnread = true;
+            showNotification("done", {source: "claude", title: "Claude menjawab",
+                                      detail: last.text.replace(/[#*`>_]/g, "").replace(/\s+/g, " ").slice(0, 120),
+                                      color: "#d97757", expression: "celebrate"});
+        }
+    }
+
+    Process {
+        id: chatProcess
+        running: false
+        workingDirectory: Quickshell.env("HOME")
+        environment: ({COUCOU_CHAT: "1"})   // claude_hook.py diam untuk sesi chat ini
+        stdout: SplitParser {
+            onRead: line => root.handleChatLine(line)
+        }
+        stderr: SplitParser {
+            onRead: line => { if (line.trim() && !/no stdin data/i.test(line)) root.chatStderr = line.trim(); }
+        }
+        onExited: (exitCode, exitStatus) => root.finishClaudeChat(exitCode)
+    }
+
     // Terjemah layar: robot di-drag keluar island lalu dijatuhkan di dekat teks.
-    // idle | drag | capture (robot & island disembunyikan untuk difoto) | working | done | error
+    // idle | drag | capture (menunggu island menutup, lalu difoto) | reading (OCR) | working | done | error
+    // Robot tetap tampil; hanya disembunyikan satu frame saat grim memfoto layar (translateBlank).
     property string translateState: "idle"
+    property bool translateBlank: false
+    // Foto QBot 3D dari island (grabToImage), dipakai sebagai robot yang di-drag: bentuknya
+    // sama persis tanpa View3D di window kedua (itu membuat QBot crash).
+    property var robotGrab: null
+
+    function grabRobot() {
+        if (robotDragging || !largeAvatar.visible) return;
+        largeAvatar.grabToImage(result => { root.robotGrab = result; }, Qt.size(160, 160));
+    }
     property int translateSession: 0
     property real translateX: 0
     property real translateY: 0
@@ -379,7 +657,7 @@ PanelWindow {
     property string translateText: ""
     property string translateError: ""
     readonly property bool robotDragging: translateState === "drag"
-    readonly property bool translateOverlayOn: translateState !== "idle" && translateState !== "capture"
+    readonly property bool translateOverlayOn: translateState !== "idle"
     readonly property real windowLeft: root.screen ? (root.screen.width - root.width) / 2 : 0
 
     function startRobotDrag(point) {
@@ -409,11 +687,13 @@ PanelWindow {
 
     function closeTranslate() {
         translateSession++;
+        translateBlank = false;
         translateState = "idle";
     }
 
     function handleTranslate(msg) {
         if (msg.session !== translateSession || translateState === "idle") return;
+        translateBlank = false;   // apa pun kabarnya, layar sudah selesai difoto
         if (msg.event === "TranslateChunk") {
             translateText += msg.text || "";
         } else if (msg.state === "error") {
@@ -425,15 +705,33 @@ PanelWindow {
         }
     }
 
-    // Tunggu animasi island selesai supaya tidak ikut terfoto.
+    // Tunggu animasi island menutup supaya tidak ikut terfoto, lalu sembunyikan robot
+    // dan beri satu frame sebelum grim memfoto.
     Timer {
         id: translateCapture
-        interval: 420
+        interval: 300
         onTriggered: {
+            if (root.translateState !== "capture") return;
+            root.translateBlank = true;
+            translateShoot.restart();
+        }
+    }
+    Timer {
+        id: translateShoot
+        interval: 40
+        onTriggered: {
+            if (root.translateState !== "capture") return;
+            translateBlankGuard.restart();
             let area = root.screen;
             root.sendBridgeCommand({action: "translate_point", x: Math.round(root.translateX + area.x), y: Math.round(root.translateY + area.y),
                                     bounds: [area.x, area.y, area.width, area.height], session: root.translateSession});
         }
+    }
+    // Pengaman: bila bridge tidak membalas, robot jangan tersembunyi selamanya.
+    Timer {
+        id: translateBlankGuard
+        interval: 2000
+        onTriggered: root.translateBlank = false
     }
     Timer {
         interval: root.translateState === "error" ? 4000 : 30000
@@ -633,6 +931,7 @@ PanelWindow {
         // Kartu izin/pertanyaan yang sedang tampil ikut mendapat fokus keyboard.
         function open(): void {
             if (root.quickNote) root.closeQuickNote();
+            if (root.claudeChat) root.closeClaudeChat();
             root.kbdMode = true;
             if (root.notifyType !== "request" && root.notifyType !== "approval") {
                 root.isNotifying = false;
@@ -642,6 +941,7 @@ PanelWindow {
         }
         function close(): void {
             if (root.quickNote) root.closeQuickNote();
+            if (root.claudeChat) root.closeClaudeChat();
             root.kbdMode = false;
             root.islandExpanded = false;
         }
@@ -654,6 +954,21 @@ PanelWindow {
         // Catatan cepat; panggil lagi untuk menutup.
         function note(): string {
             return root.openQuickNote();
+        }
+        // Chat dengan Claude di island; panggil lagi untuk menutup (riwayat tetap ada).
+        function chat(): string {
+            return root.toggleClaudeChat();
+        }
+        // Buka chat Claude dan langsung kirim pertanyaan.
+        function ask(text: string): string {
+            if (root.chatBusy) return "Claude masih menjawab";
+            if (!root.claudeChat) {
+                let r = root.openClaudeChat();
+                if (r !== "ok") return r;
+            }
+            claudeChatField.text = text;
+            root.sendClaudeChat();
+            return "ok";
         }
         function tab(name: string): string {
             if (root.tabKeys.indexOf(name) < 0) return "tab tidak dikenal: " + name + " (" + root.tabKeys.join(", ") + ")";
@@ -683,6 +998,18 @@ PanelWindow {
         function ntfydelay(seconds: int): string {
             if (seconds < 5 || seconds > 3600) return "jeda harus 5-3600 detik";
             settings.ntfyDelay = seconds;
+            return "ok";
+        }
+        // Popup Interview Assist; panggil lagi untuk menutup (rekaman ikut berhenti).
+        function interview(): string {
+            interviewPopup.toggle();
+            return interviewPopup.open ? "ok, popup interview terbuka" : "ok, popup interview tertutup";
+        }
+        // Mulai/stop rekaman interview langsung (popup ikut terbuka).
+        function interviewrec(): string {
+            if (!interviewPopup.open) interviewPopup.show();
+            if (interviewPopup.running) interviewPopup.stop();
+            else interviewPopup.start();
             return "ok";
         }
         function theme(name: string): string {
@@ -1308,6 +1635,10 @@ PanelWindow {
             if (type !== "approval") return;
             closeQuickNote();
         }
+        if (claudeChat) {
+            if (type !== "approval") return;
+            closeClaudeChat();
+        }
         if ((notifyType === "approval" || notifyType === "request") && type !== "approval") return;
         if (type === "done") playSound(opts.error ? "error" : "done");
         else if (type === "approval" || type === "agent_wait") playSound("request");
@@ -1344,7 +1675,7 @@ PanelWindow {
     // Tampilkan request terdepan di antrean, atau tutup kartu bila antrean kosong.
     // Approval Hermes selalu didahulukan; kartu muncul lagi setelah approval selesai.
     function refreshRequestView() {
-        if (notifyType === "approval" || quickNote) return;
+        if (notifyType === "approval" || quickNote || claudeChat) return;
         let req = currentRequest;
         if (!req) {
             if (notifyType === "request") {
@@ -1545,8 +1876,10 @@ PanelWindow {
         // (notes/media refresh); sisanya — termasuk dev server — harus kasih
         // umpan balik supaya sekali klik langsung terasa.
         const silent = ["Notes saved", "Command completed", "Status dev server diperbarui",
-                        "Membuat jawaban…", "Status suara diperbarui", "Memproses perintah…", "Menerjemahkan…"];
-        if (ok && (!message || silent.indexOf(message) !== -1)) return;
+                        "Membuat jawaban…", "Status suara diperbarui", "Memproses perintah…", "Menerjemahkan…",
+                        "Status interview diperbarui", "Interview assist berhenti", "Interview assist sudah mati",
+                        "Jawaban otomatis aktif", "Jawaban otomatis mati"];
+        if (ok && (!message || silent.indexOf(message) !== -1 || message.indexOf("Interview assist aktif") === 0)) return;
         toastPrevStatus = currentStatus;
         toastPrevDetail = activeDetail;
         toastPrevColor = statusColor;
@@ -1616,6 +1949,8 @@ PanelWindow {
             fetchNotesProcess.running = true;
             sendBridgeCommand({ action: "dev_status" });
             if (settings.voice) sendBridgeCommand({ action: "voice_start" });
+            // Bridge baru tidak membawa sesi interview lama: sinkronkan popup.
+            if (interviewPopup.open) sendBridgeCommand({ action: "interview_status" });
             break;
 
         case "BridgeStatus":
@@ -1741,6 +2076,13 @@ PanelWindow {
                 break;
             }
             showActionToast(!!msg.ok, msg.message || "");
+            break;
+
+        case "InterviewStatus":
+        case "InterviewLevel":
+        case "InterviewTranscript":
+        case "InterviewAnswer":
+            interviewPopup.handleEvent(msg);
             break;
 
         case "TranslateStatus":
@@ -2047,6 +2389,12 @@ PanelWindow {
     }
 
     function launchTool(name) {
+        if (name === "interview") {
+            interviewPopup.show();
+            islandExpanded = false;
+            kbdMode = false;
+            return;
+        }
         sendBridgeCommand({action: "launch", name: name});
     }
 
@@ -2114,10 +2462,10 @@ PanelWindow {
     property string focusedAppId: ""
     property bool focusedFullscreen: false
     readonly property bool browserFocused: /chrom|firefox|brave|zen|vivaldi|edge|librewolf|floorp|thorium|opera/i.test(focusedAppId)
-    readonly property bool islandMini: browserFocused && !focusedFullscreen && !islandExpanded && !isNotifying && !hudVisible && !quickNote
+    readonly property bool islandMini: browserFocused && !focusedFullscreen && !islandExpanded && !isNotifying && !hudVisible && !quickNote && !claudeChat
     readonly property bool islandHidden: focusedFullscreen && !islandExpanded
                                          && notifyType !== "approval" && notifyType !== "request"
-                                         && !(hudOn && hudAlert) && !quickNote
+                                         && !(hudOn && hudAlert) && !quickNote && !claudeChat
 
     function handleNiriEvent(line) {
         let ev;
@@ -2193,6 +2541,7 @@ PanelWindow {
         Behavior on opacity { NumberAnimation { duration: 200 } }
 
         width: {
+            if (root.claudeChat) return 820;
             if (root.quickNote) return 440;
             if (root.islandExpanded && !root.isNotifying) return 660;
             if (root.isNotifying) return (root.notifyType === "approval" || root.notifyType === "request") ? 600 : 500;
@@ -2203,6 +2552,9 @@ PanelWindow {
         }
 
         height: {
+            // Tinggi pas isi: layout panel + margin panel (10 + 14) + margin wadah (8 + 8).
+            // Dibatasi 470; selebihnya digulir.
+            if (root.claudeChat) return Math.min(470, chatPanel.implicitHeight + 40);
             if (root.quickNote) return 44;
             if (root.islandExpanded && !root.isNotifying) return 300;
             if (root.notifyType === "request") return Math.min(404, requestCard.implicitHeight + 30);
@@ -2217,8 +2569,8 @@ PanelWindow {
 
         topLeftRadius: 0
         topRightRadius: 0
-        bottomLeftRadius: root.islandMini ? 4 : ((root.islandExpanded && !root.isNotifying) ? 26 : 22)
-        bottomRightRadius: root.islandMini ? 4 : ((root.islandExpanded && !root.isNotifying) ? 26 : 22)
+        bottomLeftRadius: root.islandMini ? 4 : ((root.claudeChat || (root.islandExpanded && !root.isNotifying)) ? 26 : 22)
+        bottomRightRadius: root.islandMini ? 4 : ((root.claudeChat || (root.islandExpanded && !root.isNotifying)) ? 26 : 22)
 
         color: root.theme.base
         // Border selalu netral: status (berhasil, approval, dll) cukup terlihat
@@ -2288,7 +2640,7 @@ PanelWindow {
                     autoCloseTimer.stop();
                     if (root.islandMini) {
                         miniExpandTimer.restart();
-                    } else if (!root.isNotifying && !root.quickNote) {
+                    } else if (!root.isNotifying && !root.quickNote && !root.claudeChat) {
                         root.islandExpanded = true;
                     }
                 } else {
@@ -2341,7 +2693,7 @@ PanelWindow {
             // 1. TAMPILAN STANDBY BIASA
             Row {
                 id: standbyRow
-                visible: !root.isNotifying && !root.islandExpanded && !root.islandMini && !root.hudOn && !root.quickNote
+                visible: !root.isNotifying && !root.islandExpanded && !root.islandMini && !root.hudOn && !root.quickNote && !root.claudeChat
                 anchors.centerIn: parent
                 spacing: 12
 
@@ -2553,6 +2905,347 @@ PanelWindow {
                         : "Esc"
                     color: warn ? "#f97316" : root.theme.subtext0
                     font.pixelSize: 10
+                }
+            }
+
+            // CHAT CLAUDE: header · daftar pesan · kolom tanya.
+            ColumnLayout {
+                id: chatPanel
+                visible: root.claudeChat
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                anchors.topMargin: 10
+                anchors.bottomMargin: 14
+                spacing: 10
+
+                // Header: crab (mengangguk saat menjawab) · nama · limit sesi · tombol
+                RowLayout {
+                    id: chatHeader
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AgentCharacter {
+                        kind: "claude"
+                        size: 26
+                        status: root.chatBusy ? "working" : "idle"
+                    }
+                    ColumnLayout {
+                        spacing: 0
+                        UiText {
+                            text: "Claude"
+                            color: root.theme.text; font.pixelSize: 13; font.bold: true
+                        }
+                        UiText {
+                            text: root.chatBusy ? (root.chatStreaming ? "Menulis jawaban…" : "Berpikir…")
+                                : (root.chatSessionId ? "Percakapan berlanjut" : "Chat baru")
+                            color: root.chatBusy ? "#d97757" : root.theme.subtext0
+                            font.pixelSize: 10
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    UiText {
+                        readonly property int pct: root.claudeLimits && root.currentTimeSecs !== ""
+                                                   ? root.limitPercent(root.claudeLimits.five_hour) : -1
+                        visible: pct >= 0
+                        text: "Sesi " + pct + "%"
+                        color: root.limitColor(pct)
+                        font.pixelSize: 10; font.bold: true
+                    }
+                    Repeater {
+                        model: [{key: "new", label: "Baru"}, {key: "close", label: "Esc"}]
+                        Rectangle {
+                            id: chatBtn
+                            required property var modelData
+                            implicitWidth: chatBtnText.implicitWidth + 16
+                            implicitHeight: 22
+                            radius: 11
+                            color: chatBtnHover.hovered ? root.theme.surface1 : root.theme.surface0
+                            UiText {
+                                id: chatBtnText
+                                anchors.centerIn: parent
+                                text: chatBtn.modelData.label
+                                color: root.theme.subtext1; font.pixelSize: 10
+                            }
+                            HoverHandler { id: chatBtnHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: chatBtn.modelData.key === "new" ? root.newClaudeChat() : root.closeClaudeChat()
+                            }
+                        }
+                    }
+                }
+
+                // Daftar pesan. Flickable + ColumnLayout (bukan ListView): tinggi isi selalu
+                // tepat walau jawaban yang di-stream terus memanjang.
+                Flickable {
+                    id: chatList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: chatColumn.implicitHeight
+                    Layout.preferredHeight: chatModel.count === 0 ? 46 : contentHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    // Isi bertambah (stream atau pesan baru) -> tetap menempel ke pesan terbaru.
+                    onContentHeightChanged: positionViewAtEnd()
+                    function positionViewAtEnd() {
+                        Qt.callLater(() => { chatList.contentY = Math.max(0, chatList.contentHeight - chatList.height); });
+                    }
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        background: null
+                        contentItem: Rectangle {
+                            implicitWidth: 3
+                            radius: 2
+                            color: root.theme.surface2
+                            opacity: parent.active ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 180 } }
+                        }
+                    }
+
+                    ColumnLayout {
+                        id: chatColumn
+                        width: chatList.width - 6
+                        spacing: 10
+
+                        Repeater {
+                            model: chatModel
+                            onItemAdded: chatList.positionViewAtEnd()
+
+                            Item {
+                                id: chatRow
+                                required property string role
+                                required property string text
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: role === "user" ? userBubble.height
+                                                      : role === "assistant" ? answerCol.implicitHeight
+                                                      : noteText.implicitHeight
+
+                                // Pertanyaan pengguna: gelembung di kanan
+                                Rectangle {
+                                    id: userBubble
+                                    visible: chatRow.role === "user"
+                                    anchors.right: parent.right
+                                    width: userText.width + 24
+                                    height: userText.height + 14
+                                    radius: 14
+                                    bottomRightRadius: 4
+                                    color: root.theme.surface1
+                                    UiText {
+                                        id: userText
+                                        x: 12; y: 7
+                                        width: Math.min(implicitWidth, chatColumn.width * 0.78 - 24)
+                                        text: chatRow.role === "user" ? chatRow.text : ""
+                                        wrapMode: Text.Wrap
+                                        color: root.theme.text
+                                        font.pixelSize: 13
+                                    }
+                                }
+
+                                // Jawaban Claude: teks Markdown di kiri dengan garis aksen
+                                Rectangle {
+                                    visible: chatRow.role === "assistant"
+                                    width: 2; height: parent.height; radius: 1
+                                    color: Qt.rgba(0.85, 0.47, 0.34, 0.55)
+                                }
+                                // UiText (bukan TextEdit): font sama dengan bagian island lain, dan
+                                // tingginya ikut bertambah selama jawaban di-stream.
+                                HoverHandler {
+                                    id: answerHover
+                                    enabled: chatRow.role === "assistant"
+                                }
+                                ColumnLayout {
+                                    id: answerCol
+                                    visible: chatRow.role === "assistant"
+                                    x: 12
+                                    width: chatColumn.width - 12
+                                    spacing: 6
+
+                                    Repeater {
+                                        model: chatRow.role === "assistant" ? root.chatSegments(chatRow.text) : []
+
+                                        Item {
+                                            id: seg
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: seg.modelData.code ? codeBox.height : mdText.contentHeight
+
+                                            UiText {
+                                                id: mdText
+                                                visible: !seg.modelData.code
+                                                width: answerCol.width
+                                                text: seg.modelData.code ? "" : seg.modelData.text
+                                                textFormat: Text.MarkdownText
+                                                wrapMode: Text.Wrap
+                                                color: root.theme.textDim
+                                                linkColor: "#e8906f"
+                                                font.pixelSize: 13
+                                                onLinkActivated: link => Qt.openUrlExternally(link)
+                                                // Text Markdown tidak menghitung ulang tinggi saat lebarnya berubah.
+                                                onWidthChanged: forceLayout()
+                                            }
+
+                                            Rectangle {
+                                                id: codeBox
+                                                visible: seg.modelData.code
+                                                width: answerCol.width
+                                                height: codeText.contentHeight + 16
+                                                radius: 10
+                                                color: root.theme.mantle
+                                                border.width: 1
+                                                border.color: root.theme.surface1
+                                                UiText {
+                                                    id: codeText
+                                                    x: 12; y: 8
+                                                    width: parent.width - 24
+                                                    text: seg.modelData.code ? seg.modelData.text : ""
+                                                    textFormat: Text.PlainText
+                                                    wrapMode: Text.WrapAnywhere
+                                                    color: root.theme.text
+                                                    font.family: root.monoFont
+                                                    font.weight: Font.Normal
+                                                    font.pixelSize: 12
+                                                    onWidthChanged: forceLayout()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Salin jawaban (teks tak bisa diseleksi), muncul saat di-hover
+                                Rectangle {
+                                    id: copyBtn
+                                    property bool copied: false
+                                    visible: chatRow.role === "assistant" && (answerHover.hovered || copyHover.hovered || copied)
+                                             && chatRow.text !== ""
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    implicitWidth: copyLabel.implicitWidth + 14
+                                    implicitHeight: 20
+                                    radius: 10
+                                    color: copyHover.hovered ? root.theme.surface2 : root.theme.surface1
+                                    UiText {
+                                        id: copyLabel
+                                        anchors.centerIn: parent
+                                        text: copyBtn.copied ? "Tersalin" : "Salin"
+                                        color: copyBtn.copied ? "#22c55e" : root.theme.subtext1
+                                        font.pixelSize: 10
+                                    }
+                                    HoverHandler { id: copyHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler {
+                                        onTapped: {
+                                            Quickshell.execDetached(["wl-copy", "--", chatRow.text]);
+                                            copyBtn.copied = true;
+                                            copyReset.restart();
+                                        }
+                                    }
+                                    Timer { id: copyReset; interval: 1500; onTriggered: copyBtn.copied = false }
+                                }
+
+                                // Pemakaian tool dan error: satu baris kecil
+                                UiText {
+                                    id: noteText
+                                    visible: chatRow.role === "tool" || chatRow.role === "error"
+                                    x: 12
+                                    width: chatColumn.width - 12
+                                    text: (chatRow.role === "tool" ? "↳ " : "⚠ ") + chatRow.text
+                                    color: chatRow.role === "error" ? "#ef4444" : root.theme.subtext0
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                        }
+
+                        // Indikator berpikir sebelum teks pertama datang
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 22
+                            visible: root.chatBusy && !root.chatStreaming
+                            Row {
+                                x: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 4
+                                Repeater {
+                                    model: 3
+                                    Rectangle {
+                                        required property int index
+                                        width: 6; height: 6; radius: 3
+                                        color: "#d97757"
+                                        SequentialAnimation on opacity {
+                                            running: root.chatBusy && !root.chatStreaming
+                                            loops: Animation.Infinite
+                                            PauseAnimation { duration: index * 160 }
+                                            NumberAnimation { to: 0.25; duration: 320 }
+                                            NumberAnimation { to: 1.0; duration: 320 }
+                                            PauseAnimation { duration: (2 - index) * 160 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    }
+
+                    // Keadaan kosong
+                    UiText {
+                        x: (chatList.width - width) / 2
+                        y: (chatList.height - height) / 2
+                        visible: chatModel.count === 0
+                        text: "Tanya apa saja · Enter kirim · Esc tutup"
+                        color: root.theme.subtext0; font.pixelSize: 11
+                    }
+                }
+
+                // Kolom tanya
+                Rectangle {
+                    id: chatInput
+                    Layout.fillWidth: true
+                    implicitHeight: 38
+                    radius: 19
+                    color: root.theme.surface0
+                    border.width: 1
+                    border.color: claudeChatField.activeFocus ? Qt.rgba(0.85, 0.47, 0.34, 0.55) : Qt.rgba(1, 1, 1, 0.06)
+                    Behavior on border.color { ColorAnimation { duration: 160 } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 5
+                        spacing: 8
+                        TextField {
+                            id: claudeChatField
+                            renderType: Text.NativeRendering
+                            font.hintingPreference: Font.PreferFullHinting
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            Layout.fillWidth: true
+                            placeholderText: root.chatBusy ? "Menunggu jawaban…" : "Tanya Claude…"
+                            placeholderTextColor: root.theme.subtext0
+                            color: root.theme.text
+                            background: null
+                            leftPadding: 0; rightPadding: 0; topPadding: 2; bottomPadding: 2
+                            Keys.onReturnPressed: root.sendClaudeChat()
+                            Keys.onEnterPressed: root.sendClaudeChat()
+                            Keys.onEscapePressed: event => { root.closeClaudeChat(); event.accepted = true; }
+                        }
+                        // Kirim (panah) atau hentikan (kotak) saat menjawab
+                        Rectangle {
+                            implicitWidth: 28; implicitHeight: 28; radius: 14
+                            readonly property bool canSend: claudeChatField.text.trim() !== ""
+                            color: root.chatBusy ? root.theme.surface2 : (canSend ? "#d97757" : root.theme.surface1)
+                            Behavior on color { ColorAnimation { duration: 160 } }
+                            UiText {
+                                anchors.centerIn: parent
+                                text: root.chatBusy ? "■" : "↑"
+                                color: "#ffffff"
+                                font.pixelSize: root.chatBusy ? 10 : 14
+                                font.bold: true
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: root.chatBusy ? root.stopClaudeChat() : root.sendClaudeChat()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3276,6 +3969,7 @@ PanelWindow {
                                 onHoveredChanged: {
                                     root.cursorOnRobot = hovered;
                                     if (hovered) {
+                                        root.grabRobot();   // siapkan foto QBot untuk di-drag
                                         robotAngerCountdown.restart();
                                     } else {
                                         root.isAngry = false;
@@ -4385,8 +5079,8 @@ PanelWindow {
                         // Satu baki untuk semua agent, seirama dengan filter tab Catatan.
                         Rectangle {
                             implicitWidth: agentTray.implicitWidth + 6
-                            implicitHeight: 32
-                            radius: 16
+                            implicitHeight: 36
+                            radius: 18
                             color: root.theme.surface0
                             border.width: 1
                             border.color: Qt.rgba(1, 1, 1, 0.05)
@@ -4413,8 +5107,8 @@ PanelWindow {
                                 readonly property bool dim: state === "none"
 
                                 width: chipRow.implicitWidth + 12
-                                height: 26
-                                radius: 13
+                                height: 30
+                                radius: 15
                                 color: agentChip.state === "waiting" ? Qt.rgba(0.976, 0.451, 0.086, 0.16)
                                      : (chipHover.containsMouse ? root.theme.surface1 : "transparent")
                                 Behavior on color { ColorAnimation { duration: 200 } }
@@ -4427,9 +5121,10 @@ PanelWindow {
                                     // Logo dengan titik status sebagai lencana di pojok kanan bawah.
                                     Item {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: 20; height: 20
-                                        SourceLogo { anchors.fill: parent; kind: agentChip.modelData; size: 20 }
+                                        width: 24; height: 24
+                                        AgentCharacter { anchors.fill: parent; kind: agentChip.modelData; size: 24; status: agentChip.state }
                                         Rectangle {
+                                            id: chipDot
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             anchors.rightMargin: -2
@@ -4441,7 +5136,7 @@ PanelWindow {
                                             SequentialAnimation on opacity {
                                                 running: agentChip.state === "working" || agentChip.state === "waiting"
                                                 loops: Animation.Infinite
-                                                onRunningChanged: if (!running) parent.opacity = 1
+                                                onRunningChanged: if (!running) chipDot.opacity = 1
                                                 NumberAnimation { to: 0.35; duration: 600; easing.type: Easing.InOutSine }
                                                 NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutSine }
                                             }
@@ -4461,6 +5156,8 @@ PanelWindow {
                                     id: chipHover
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    cursorShape: agentChip.modelData === "claude" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: if (agentChip.modelData === "claude") root.openClaudeChat()
                                 }
                                 ToolTip {
                                     visible: chipHover.containsMouse
@@ -4470,6 +5167,7 @@ PanelWindow {
                                              : (root.hermesWorking ? (root.activeDetail || "Mengerjakan task…") : "Siap menerima prompt & task"))
                                           : (agentChip.dim ? "Tidak ada sesi" : root.stateLabel(agentChip.state)
                                              + " · " + agentChip.count + " sesi"))
+                                          + (agentChip.modelData === "claude" ? "\nKlik untuk chat (Mod+Shift+C)" : "")
                                 }
                             }
                         }
@@ -4508,6 +5206,73 @@ PanelWindow {
                         }
                     }
 
+                    // Limit pemakaian Claude: sesi 5 jam & mingguan (dari statusline Claude Code).
+                    RowLayout {
+                        id: limitRow
+                        readonly property var lim: root.claudeLimits
+                        visible: !!lim && (!!lim.five_hour || !!lim.seven_day)
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        spacing: 12
+
+                        AgentCharacter { kind: "claude"; size: 16; animated: false }
+
+                        Repeater {
+                            model: [{key: "five_hour", label: "Sesi"}, {key: "seven_day", label: "Minggu"}]
+
+                            RowLayout {
+                                id: limitItem
+                                required property var modelData
+                                readonly property var win: limitRow.lim ? limitRow.lim[modelData.key] : null
+                                // currentTimeSecs: dependensi agar hitung mundur reset ikut berdetak
+                                readonly property int pct: root.currentTimeSecs !== "" ? root.limitPercent(win) : 0
+                                readonly property color tint: root.limitColor(pct)
+                                visible: !!win
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                UiText {
+                                    text: limitItem.modelData.label
+                                    color: root.theme.subtext1; font.pixelSize: 11
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 36
+                                    implicitHeight: 5
+                                    radius: 2.5
+                                    color: root.theme.surface1
+                                    Rectangle {
+                                        // Animasi di nilai pecahan, bukan lebar: island yang melebar saat dibuka tidak ikut dianimasikan.
+                                        property real frac: Math.max(0, limitItem.pct) / 100
+                                        Behavior on frac { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+                                        width: parent.width * frac
+                                        height: parent.height
+                                        radius: parent.radius
+                                        color: limitItem.tint
+                                    }
+                                }
+                                UiText {
+                                    text: limitItem.pct + "%"
+                                    color: limitItem.tint; font.pixelSize: 11; font.bold: true
+                                }
+                                UiText {
+                                    text: root.currentTimeSecs !== "" ? root.limitResetText(limitItem.win) : ""
+                                    color: root.theme.subtext0; font.pixelSize: 10
+                                }
+                            }
+                        }
+
+                        HoverHandler { id: limitHover }
+                        ToolTip {
+                            visible: limitHover.hovered
+                            delay: 400
+                            text: "Limit pemakaian Claude" + (limitRow.lim && limitRow.lim.updated && root.currentTimeSecs !== ""
+                                  ? " · diperbarui " + root.agoText(limitRow.lim.updated) + " lalu" : "")
+                                  + "\nSesi = jendela 5 jam, Minggu = jendela 7 hari"
+                        }
+                    }
+
                     // Baris 2: kartu sesi utama (yang paling butuh perhatian)
                     Rectangle {
                         id: mainCard
@@ -4515,7 +5280,7 @@ PanelWindow {
                         readonly property color tint: sess ? root.stateColor(sess.state) : root.theme.overlay
                         readonly property bool live: !!sess && (sess.state === "working" || sess.state === "waiting")
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 62
+                        Layout.preferredHeight: 66
                         radius: 16
                         border.width: 1
                         border.color: mainCard.live ? Qt.rgba(mainCard.tint.r, mainCard.tint.g, mainCard.tint.b, 0.28) : Qt.rgba(1, 1, 1, 0.05)
@@ -4532,11 +5297,11 @@ PanelWindow {
 
                             // Logo dalam cincin status; cincin berdenyut saat sesi aktif.
                             Item {
-                                implicitWidth: 40; implicitHeight: 40
+                                implicitWidth: 46; implicitHeight: 46
                                 Rectangle {
                                     anchors.fill: parent
-                                    radius: 20
-                                    color: root.theme.base
+                                    radius: 23
+                                    color: Qt.rgba(mainCard.tint.r, mainCard.tint.g, mainCard.tint.b, 0.10)
                                     border.width: 1.5
                                     border.color: mainCard.tint
                                     SequentialAnimation on border.color {
@@ -4546,7 +5311,12 @@ PanelWindow {
                                         ColorAnimation { to: mainCard.tint; duration: 700; easing.type: Easing.InOutSine }
                                     }
                                 }
-                                SourceLogo { anchors.centerIn: parent; kind: mainCard.sess ? mainCard.sess.agent : "claude"; size: 30 }
+                                AgentCharacter {
+                                    anchors.centerIn: parent
+                                    kind: mainCard.sess ? mainCard.sess.agent : "claude"
+                                    size: 38
+                                    status: mainCard.sess ? mainCard.sess.state : "idle"
+                                }
                             }
 
                             ColumnLayout {
@@ -4624,7 +5394,7 @@ PanelWindow {
                                 id: otherSess
                                 required property var modelData
                                 spacing: 5
-                                SourceLogo { kind: otherSess.modelData.agent; size: 15; anchors.verticalCenter: parent.verticalCenter }
+                                AgentCharacter { kind: otherSess.modelData.agent; size: 18; animated: false; anchors.verticalCenter: parent.verticalCenter }
                                 UiText {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: Math.min(implicitWidth, 110)
@@ -4714,7 +5484,7 @@ PanelWindow {
                                         horizontalAlignment: Text.AlignHCenter
                                         Layout.preferredWidth: 12
                                     }
-                                    SourceLogo { kind: histRow.modelData.agent || "hermes"; size: 16 }
+                                    AgentCharacter { kind: histRow.modelData.agent || "hermes"; size: 19; animated: false }
                                     UiText {
                                         text: histRow.modelData.project || "—"
                                         color: root.theme.textDim; font.pixelSize: 11
@@ -4894,7 +5664,7 @@ PanelWindow {
                     UiText { text: "Buka cepat"; color: root.theme.subtext1; font.pixelSize: 11; font.bold: true }
 
                     GridLayout {
-                        columns: 4
+                        columns: 5
                         Layout.fillWidth: true
                         columnSpacing: 6
 
@@ -4903,7 +5673,8 @@ PanelWindow {
                                 {key: "editor", label: "VS Code", sub: "Editor kode", bot: "strobi"},
                                 {key: "terminal", label: "Kitty", sub: "Terminal", bot: "white"},
                                 {key: "files", label: "File", sub: "Jelajahi folder", bot: "amber"},
-                                {key: "screenshot", label: "Screenshot", sub: "Pilih area", bot: "green"}
+                                {key: "screenshot", label: "Screenshot", sub: "Pilih area", bot: "green"},
+                                {key: "interview", label: "Interview", sub: "Saran jawaban", bot: "kirby"}
                             ]
 
                             Rectangle {
@@ -5346,6 +6117,13 @@ PanelWindow {
         }
     }
 
+    // Popup Interview Assist (InterviewPopup.qml): transkrip lawan bicara + saran jawaban.
+    InterviewPopup {
+        id: interviewPopup
+        host: root
+        prefs: settings
+    }
+
     // Robot dan gelembung terjemahan digambar di seluruh layar; hanya gelembung menerima klik.
     PanelWindow {
         id: translateOverlay
@@ -5359,46 +6137,80 @@ PanelWindow {
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         mask: Region { item: translateBubble }
 
-        // Sengaja 2D: QCoreBot memakai Quick3D, dan View3D di window kedua membuat QBot crash.
-        Rectangle {
+        // Robot = foto QBot dari island (grabToImage); View3D di window kedua membuat QBot crash.
+        // Lingkaran 2D lama hanya cadangan bila foto belum ada.
+        Item {
+            id: translateRobot
             readonly property color tint: root.translateState === "error" ? "#f87171"
-                                        : root.translateState === "working" ? "#38bdf8" : "#22d3ee"
+                                        : (root.translateState === "drag" || root.translateState === "done") ? "#22d3ee" : "#38bdf8"
+            readonly property bool busy: root.translateState === "capture" || root.translateState === "reading"
+                                         || root.translateState === "working"
             x: root.translateX - width / 2
             y: root.translateY - height / 2
-            width: 44
-            height: 44
-            radius: 22
-            color: root.theme.base
-            border.width: 3
-            border.color: tint
+            width: 76
+            height: 76
+            opacity: root.translateBlank ? 0 : 1
 
-            Row {
+            // Cahaya status di belakang robot; berdenyut selama membaca/menerjemahkan.
+            Rectangle {
+                id: robotGlow
                 anchors.centerIn: parent
-                spacing: 8
-                Repeater {
-                    model: 2
-                    Rectangle {
-                        width: 7
-                        height: root.translateState === "done" ? 4 : 12
-                        radius: 3
-                        color: parent.parent.tint
-                        Behavior on height { NumberAnimation { duration: 140 } }
-                    }
+                width: 64; height: 64; radius: 32
+                color: Qt.rgba(translateRobot.tint.r, translateRobot.tint.g, translateRobot.tint.b, 0.16)
+                border.width: 2
+                border.color: Qt.rgba(translateRobot.tint.r, translateRobot.tint.g, translateRobot.tint.b, 0.7)
+                visible: root.translateState !== "drag"
+                SequentialAnimation on scale {
+                    running: translateRobot.busy
+                    loops: Animation.Infinite
+                    onRunningChanged: if (!running) robotGlow.scale = 1
+                    NumberAnimation { to: 1.12; duration: 600; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InOutSine }
                 }
             }
+
+            Image {
+                anchors.fill: parent
+                visible: !!root.robotGrab
+                source: root.robotGrab ? root.robotGrab.url : ""
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                // Sedikit miring saat dibawa, seperti diangkat
+                rotation: root.translateState === "drag" ? -8 : 0
+                Behavior on rotation { NumberAnimation { duration: 160 } }
+            }
+
             Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.top
-                anchors.bottomMargin: 3
-                width: 3; height: 6; radius: 1
-                color: parent.tint
+                visible: !root.robotGrab
+                anchors.centerIn: parent
+                width: 44
+                height: 44
+                radius: 22
+                color: root.theme.base
+                border.width: 3
+                border.color: translateRobot.tint
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Repeater {
+                        model: 2
+                        Rectangle {
+                            width: 7
+                            height: root.translateState === "done" ? 4 : 12
+                            radius: 3
+                            color: translateRobot.tint
+                        }
+                    }
+                }
             }
         }
 
         Rectangle {
             id: translateBubble
             readonly property bool below: root.translateY + 44 + height < translateOverlay.height - 12
-            visible: root.translateState !== "drag"
+            visible: root.translateState !== "drag" && root.translateState !== "capture"
+            opacity: root.translateBlank ? 0 : 1
             width: 380
             height: visible ? bubbleColumn.implicitHeight + 24 : 0
             x: Math.max(12, Math.min(translateOverlay.width - width - 12, root.translateX - width / 2))
@@ -5425,7 +6237,8 @@ PanelWindow {
                 }
                 UiText {
                     Layout.fillWidth: true
-                    text: root.translateState === "error" ? root.translateError : (root.translateText || "Menerjemahkan…")
+                    text: root.translateState === "error" ? root.translateError
+                        : root.translateState === "reading" ? "Membaca teks…" : (root.translateText || "Menerjemahkan…")
                     color: root.translateState === "error" ? "#f87171" : (root.translateText ? root.theme.text : root.theme.subtext1)
                     font.pixelSize: 13
                     wrapMode: Text.WordWrap

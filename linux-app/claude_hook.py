@@ -118,6 +118,10 @@ def interactive(hook):
 
 
 def main():
+    # Chat dari island menjalankan `claude -p` dengan COUCOU_CHAT=1: jangan dilaporkan
+    # sebagai sesi agent (notifikasinya akan menimpa panel chat itu sendiri).
+    if os.environ.get("COUCOU_CHAT"):
+        return 0
     try:
         hook = json.loads(sys.stdin.read(1024 * 1024) or "{}")
         if not isinstance(hook, dict):

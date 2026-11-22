@@ -88,12 +88,18 @@ def nearest_paragraph(paragraphs, x, y, limit=None):
     return None if best is None or (limit is not None and distance(best) > limit) else best
 
 
-def read_text_near(x, y, bounds, run=subprocess.run):
+def read_text_near(x, y, bounds, on_captured=None, run=subprocess.run):
+    """on_captured dipanggil begitu layar selesai difoto (sebelum OCR): QBot menyembunyikan
+    robotnya hanya selama itu, supaya tidak ikut terfoto tanpa hilang lama dari layar."""
     left, top, width, height = region_around(x, y, bounds)
     with tempfile.TemporaryDirectory(prefix="qbot-ocr-") as folder:
         image = os.path.join(folder, "region.ppm")
-        run(["grim", "-s", str(SCALE), "-t", "ppm", "-g", "%d,%d %dx%d" % (left, top, width, height), image],
-            check=True, capture_output=True, timeout=10)
+        try:
+            run(["grim", "-s", str(SCALE), "-t", "ppm", "-g", "%d,%d %dx%d" % (left, top, width, height), image],
+                check=True, capture_output=True, timeout=10)
+        finally:
+            if on_captured:
+                on_captured()
         # psm 6: psm 3 gagal total pada layar yang mencampur latar gelap dan terang.
         result = run(["tesseract", image, "stdout", "-l", OCR_LANGS, "--psm", "6", "tsv"],
                      check=True, capture_output=True, text=True, timeout=30)
@@ -121,7 +127,7 @@ class ScreenTranslator:
 
     def _run(self, x, y, bounds, session):
         try:
-            text = self.reader(x, y, bounds)
+            text = self.reader(x, y, bounds, lambda: self._status(session, "reading"))
         except (OSError, subprocess.SubprocessError):
             self._status(session, "error", message="Gagal membaca layar")
             return

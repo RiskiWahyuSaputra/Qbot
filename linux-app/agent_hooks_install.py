@@ -8,7 +8,9 @@
 
 Claude Code: hook di ~/.claude/settings.json. Hook milik pengguna tidak
 disentuh (entri Coucou dikenali dari path claude_hook.py) dan settings lama
-disalin ke file backup bertanggal sebelum ditulis.
+disalin ke file backup bertanggal sebelum ditulis. Statusline Coucou
+(claude_statusline.py, sumber data limit pemakaian di island) hanya dipasang
+bila belum ada statusLine lain.
 OpenCode: symlink ~/.config/opencode/plugins/coucou.js → opencode/coucou.js.
 """
 import json
@@ -21,6 +23,7 @@ import tempfile
 import time
 
 HOOK_SCRIPT = Path(__file__).resolve().with_name("claude_hook.py")
+STATUSLINE_SCRIPT = Path(__file__).resolve().with_name("claude_statusline.py")
 OPENCODE_PLUGIN = Path(__file__).resolve().parent / "opencode" / "coucou.js"
 EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "Notification", "Stop", "SessionEnd"]
@@ -43,6 +46,20 @@ def strip_ours(hooks):
             hooks[event] = entries
         else:
             del hooks[event]
+
+
+def statusline_is_ours(settings):
+    return "claude_statusline.py" in str((settings.get("statusLine") or {}).get("command", ""))
+
+
+def install_statusline(settings):
+    if settings.get("statusLine") and not statusline_is_ours(settings):
+        print("Lewati statusLine: sudah ada statusLine lain, limit Claude tidak akan tampil di island.",
+              file=sys.stderr)
+        return
+    settings["statusLine"] = {"type": "command",
+                              "command": "python3 " + shlex.quote(str(STATUSLINE_SCRIPT)),
+                              "padding": 0}
 
 
 def install(settings):
@@ -103,8 +120,11 @@ def main(argv):
         strip_ours(settings.get("hooks", {}))
         if settings.get("hooks") == {}:
             del settings["hooks"]
+        if statusline_is_ours(settings):
+            del settings["statusLine"]
     else:
         install(settings)
+        install_statusline(settings)
     text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     if dry_run:
         print(text)
