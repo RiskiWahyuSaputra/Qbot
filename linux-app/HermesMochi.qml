@@ -57,11 +57,11 @@ PanelWindow {
     // Tab dikelompokkan supaya navigasi muat di island.
     readonly property var tabGroups: [
         {key: "agent", label: "Agent", tabs: [{key: "agent", label: "Agent"}]},
-        {key: "work", label: "Kerja", tabs: [{key: "dev", label: "Dev Server"}]},
+        {key: "work", label: "Kerja", tabs: [{key: "dev", label: "Dev Server"}, {key: "git", label: "Git"}]},
         {key: "system", label: "Sistem", tabs: [{key: "status", label: "Status"}, {key: "tools", label: "Tools"}]},
         {key: "notes", label: "Catatan", tabs: [{key: "notes", label: "Catatan"}]}
     ]
-    readonly property var tabKeys: ["agent", "dev", "status", "tools", "notes", "music"]
+    readonly property var tabKeys: ["agent", "dev", "git", "status", "tools", "notes", "music"]
     property var lastTabInGroup: ({})        // sub-tab terakhir per grup
     readonly property var subTabs: {
         let g = groupOf(activeTab);
@@ -1107,10 +1107,14 @@ PanelWindow {
         }
         function skyprayer(on: bool): void { settings.skyPrayer = on; }
         function skyweather(on: bool): void { settings.skyWeather = on; }
+        // Tab Git di island (Mod+G); dipanggil lagi saat terbuka = tutup.
         function git(): string {
             if (!root.bridgeReady) return "bridge belum siap";
-            root.toggleGitPopup();
-            return gitPopup.open ? "ok, popup git terbuka" : "ok, popup git tertutup";
+            if (root.islandExpanded && root.activeTab === "git") { close(); return "ok, tertutup"; }
+            open();
+            root.selectTab("git");
+            gitPanel.focusMessage();
+            return "ok, tab git terbuka";
         }
         function theme(name: string): string {
             if (!root.themePresets[name]) return "tema tidak dikenal: " + name + " (" + root.themeNames.join(", ") + ")";
@@ -1127,6 +1131,7 @@ PanelWindow {
         if (key === "notes") fetchNotesProcess.running = true;
         else if (key === "status") fetchSysInfoProcess.running = true;
         else if (key === "dev") sendBridgeCommand({ action: "dev_status" });
+        else if (key === "git") gitPanel.activate();
     }
 
     function cycleTab(step) {
@@ -2205,7 +2210,7 @@ PanelWindow {
         case "GitState":
         case "GitResult":
         case "GitMessage":
-            gitPopup.handleEvent(msg);
+            gitPanel.handleEvent(msg);
             break;
 
         case "SkyStatus":
@@ -2574,6 +2579,71 @@ PanelWindow {
         onTriggered: root.checkSky()
     }
 
+    // ---- Animasi QBot untuk aksi git (tab Git) ----
+    // Selama aksi berjalan QBot membawa "barang" sesuai aksinya; selesai = rayakan atau pusing.
+    property string gitMood: ""          // ekspresi paksaan selama/selepas aksi git
+    property string gitProp: ""          // emoji yang dibawa QBot
+    property string gitAction: ""        // aksi yang sedang dianimasikan
+    property real gitHop: 0
+    property real gitShake: 0
+    readonly property bool gitHold: activeTab === "git" && (gitPanel.busy || gitPanel.typing)
+    readonly property var gitProps: ({push: "📦", pull: "📥", commit: "📝", merge: "🔀", pr: "✉️", switch: "🔁",
+                                       suggest: "💡", merge_abort: "↩️"})
+
+    function gitFxStart(action) {
+        gitAction = action;
+        gitProp = gitProps[action] || "⚙️";
+        gitMood = "working";
+        gitMoodTimer.stop();
+        gitPropFly.stop();
+        gitPropItem.opacity = 1;
+        gitPropItem.y = gitPropItem.restY;
+        gitPropItem.x = gitPropItem.restX;
+    }
+
+    function gitFxEnd(action, ok, conflict) {
+        gitAction = "";
+        if (ok) {
+            gitMood = action === "pr" ? "wave" : (action === "suggest" || action === "switch" ? "happy" : "celebrate");
+            if (action !== "suggest") largeAvatar.poke();
+            gitPropFly.up = action !== "pull";
+            gitPropFly.restart();
+            if (action === "push" || action === "commit" || action === "pr" || action === "merge") gitConfetti.burst();
+            if (action === "push" || action === "pr") playSound("done");
+        } else {
+            gitMood = conflict ? "dizzy" : "sweat";
+            gitShakeAnim.restart();
+            gitPropItem.opacity = 0;
+            playSound("error");
+        }
+        gitMoodTimer.restart();
+        // Dibuka lewat hover lalu kursor sudah pergi: tutup setelah animasi selesai.
+        if (!kbdMode) autoCloseTimer.restart();
+    }
+
+    Timer {
+        id: gitMoodTimer
+        interval: 2600
+        onTriggered: { root.gitMood = ""; root.gitProp = ""; }
+    }
+
+    // Saat aksi berjalan QBot melompat-lompat kecil (push/PR) atau bergoyang (lainnya).
+    SequentialAnimation {
+        running: root.gitAction !== ""
+        loops: Animation.Infinite
+        onRunningChanged: if (!running) root.gitHop = 0
+        NumberAnimation { target: root; property: "gitHop"; to: (root.gitAction === "push" || root.gitAction === "pr") ? -12 : -4; duration: 220; easing.type: Easing.OutQuad }
+        NumberAnimation { target: root; property: "gitHop"; to: 0; duration: 260; easing.type: Easing.InQuad }
+        PauseAnimation { duration: 90 }
+    }
+    SequentialAnimation {
+        id: gitShakeAnim
+        loops: 3
+        NumberAnimation { target: root; property: "gitShake"; to: -7; duration: 45 }
+        NumberAnimation { target: root; property: "gitShake"; to: 7; duration: 90 }
+        NumberAnimation { target: root; property: "gitShake"; to: 0; duration: 45 }
+    }
+
     // Dev Server State (php artisan serve / npm run dev, dikelola bridge)
     property var devServers: []
 
@@ -2597,7 +2667,7 @@ PanelWindow {
 
     function launchTool(name) {
         if (name === "git") {
-            toggleGitPopup();
+            selectTab("git");
             return;
         }
         if (name === "interview") {
@@ -2871,7 +2941,8 @@ PanelWindow {
             interval: 350
             repeat: false
             onTriggered: {
-                if (!capsuleHover.hovered && !windowHover.hovered && !root.isNotifying && !root.robotDragging) {
+                if (!capsuleHover.hovered && !windowHover.hovered && !root.isNotifying && !root.robotDragging
+                    && !root.gitHold) {
                     root.islandExpanded = false;
                 }
             }
@@ -4165,10 +4236,91 @@ PanelWindow {
                                 size: 126
                                 avatarType: root.menuAvatar
                                 // Saat diangkat QBot panik berkeringat; fotonya ikut terbawa ke kursor.
+                                anchors.verticalCenterOffset: root.gitHop
+                                anchors.horizontalCenterOffset: root.gitShake
                                 expression: root.robotDragging ? "sweat"
+                                    : root.gitMood ? root.gitMood
                                     : root.isDizzy ? "dizzy" : (root.isAngry ? "angry" : (root.hermesWorking ? "working" : (root.ambientExpression || "proud")))
                                 targetLookX: root.cursorLookX
                                 targetLookY: root.cursorLookY
+                            }
+
+                            // Barang yang dibawa QBot selama aksi git (📦 push, 📥 pull, …)
+                            Text {
+                                id: gitPropItem
+                                readonly property real restX: parent.width / 2 - width / 2 + 34
+                                readonly property real restY: -2
+                                visible: root.gitProp !== ""
+                                text: root.gitProp
+                                font.pixelSize: 26
+                                x: restX
+                                y: restY
+                                z: 5
+                                // Bergoyang selama dibawa
+                                SequentialAnimation on rotation {
+                                    running: root.gitAction !== ""
+                                    loops: Animation.Infinite
+                                    onRunningChanged: if (!running) gitPropItem.rotation = 0
+                                    NumberAnimation { to: 12; duration: 240; easing.type: Easing.InOutSine }
+                                    NumberAnimation { to: -12; duration: 480; easing.type: Easing.InOutSine }
+                                    NumberAnimation { to: 0; duration: 240; easing.type: Easing.InOutSine }
+                                }
+                                ParallelAnimation {
+                                    id: gitPropFly
+                                    property bool up: true
+                                    NumberAnimation { target: gitPropItem; property: "y"; to: gitPropFly.up ? -70 : 70; duration: 700; easing.type: Easing.InBack }
+                                    NumberAnimation { target: gitPropItem; property: "x"; to: gitPropItem.restX + (gitPropFly.up ? 40 : -20); duration: 700; easing.type: Easing.OutQuad }
+                                    NumberAnimation { target: gitPropItem; property: "opacity"; to: 0; duration: 700; easing.type: Easing.InQuad }
+                                    NumberAnimation { target: gitPropItem; property: "scale"; from: 1.3; to: 0.6; duration: 700 }
+                                }
+                            }
+
+                            // Konfeti saat commit/push/PR/merge berhasil
+                            Item {
+                                id: gitConfetti
+                                anchors.centerIn: parent
+                                width: 1; height: 1
+                                z: 6
+                                function burst() {
+                                    for (let i = 0; i < confettiRepeater.count; i++) confettiRepeater.itemAt(i).fire();
+                                }
+                                Repeater {
+                                    id: confettiRepeater
+                                    model: 16
+                                    Rectangle {
+                                        id: bit
+                                        required property int index
+                                        readonly property var palette: ["#f472b6", "#facc15", "#34d399", "#60a5fa", "#a78bfa", "#fb923c"]
+                                        width: index % 3 === 0 ? 4 : 6
+                                        height: index % 3 === 0 ? 8 : 5
+                                        radius: 1
+                                        color: palette[index % palette.length]
+                                        opacity: 0
+                                        property real dx: 0
+                                        property real dy: 0
+                                        function fire() {
+                                            let angle = (index / 16) * Math.PI * 2 + Math.random() * 0.4;
+                                            let dist = 55 + Math.random() * 35;
+                                            dx = Math.cos(angle) * dist;
+                                            dy = Math.sin(angle) * dist - 25;
+                                            confettiAnim.restart();
+                                        }
+                                        ParallelAnimation {
+                                            id: confettiAnim
+                                            NumberAnimation { target: bit; property: "x"; from: 0; to: bit.dx; duration: 900; easing.type: Easing.OutCubic }
+                                            SequentialAnimation {
+                                                NumberAnimation { target: bit; property: "y"; from: 0; to: bit.dy; duration: 450; easing.type: Easing.OutCubic }
+                                                NumberAnimation { target: bit; property: "y"; to: bit.dy + 40; duration: 450; easing.type: Easing.InQuad }
+                                            }
+                                            NumberAnimation { target: bit; property: "rotation"; from: 0; to: 360 + Math.random() * 360; duration: 900 }
+                                            SequentialAnimation {
+                                                NumberAnimation { target: bit; property: "opacity"; to: 1; duration: 60 }
+                                                PauseAnimation { duration: 560 }
+                                                NumberAnimation { target: bit; property: "opacity"; to: 0; duration: 280 }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Drag robot keluar island untuk menerjemahkan teks di layar.
@@ -6328,6 +6480,18 @@ PanelWindow {
                     }
                 }
 
+                // TAB 7: GIT (add, commit, push, branch, merge, PR)
+                GitPanel {
+                    id: gitPanel
+                    visible: root.activeTab === "git"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    host: root
+                    prefs: settings
+                    onStarted: action => root.gitFxStart(action)
+                    onFinished: (action, ok, conflict) => root.gitFxEnd(action, ok, conflict)
+                }
+
             } // Tutup Panel Kanan (ColumnLayout)
         } // Tutup RowLayout (Panel Kiri + Panel Kanan)
     }
@@ -6411,20 +6575,6 @@ PanelWindow {
         prefs: settings
     }
 
-    // Popup Git (GitPopup.qml): add, commit, push, branch, merge, PR.
-    GitPopup {
-        id: gitPopup
-        host: root
-        prefs: settings
-    }
-
-    function toggleGitPopup() {
-        if (!gitPopup.open) {
-            kbdMode = false;          // fokus keyboard pindah ke popup
-            islandExpanded = false;
-        }
-        gitPopup.toggle();
-    }
 
     // Robot dan gelembung terjemahan digambar di seluruh layar; hanya gelembung menerima klik.
     PanelWindow {

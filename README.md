@@ -26,7 +26,7 @@ backend integrasi **Hermes Agent**.
 - **Status agent coding** — sesi Claude Code dan OpenCode: bekerja, butuh izin, selesai.
 - **Jawab izin & pertanyaan** agent langsung dari island.
 - **Catatan cepat** — `qs ... ipc call qbot note` (mis. `Mod+N`) membuka kolom teks di capsule; Enter simpan, Esc tutup.
-- **Popup Git** — `qs ... ipc call qbot git` (mis. `Mod+G`) atau tombol Git di Sistem → Tools. Pilih repo di `~/Projects`, klik file untuk add/unstage, tulis pesan commit (✨ meminta LLM Hermes menulisnya dari diff), lalu Commit (Ctrl+Enter), Pull, atau Push. Klik chip branch untuk pindah/buat branch dan merge branch lain ke branch aktif (konflik bisa dibatalkan). Tombol PR membuat pull request lewat `gh` dan otomatis push branch dulu. Push atau merge ke `main`/`master` perlu klik dua kali.
+- **Git dari island** — tab Kerja → Git (`qs ... ipc call qbot git`, mis. `Mod+G`, atau tombol Git di Sistem → Tools). Pilih repo di `~/Projects`, klik file untuk add/unstage, tulis pesan commit (✨ meminta LLM Hermes menulisnya dari diff), lalu Commit (Ctrl+Enter), Pull, atau Push. Klik chip branch untuk pindah/buat branch dan merge branch lain ke branch aktif (konflik bisa dibatalkan). Tombol PR membuat pull request lewat `gh` dan otomatis push branch dulu. Push atau merge ke `main`/`master` perlu klik dua kali. QBot ikut bekerja: membawa 📦/📥/✉️ sesuai aksi, melompat saat push, berputar dengan konfeti saat berhasil, gemetar pusing saat konflik.
 - **Alert dev server** — notifikasi saat `serve` atau `npm run dev` mati sendiri.
 - **HUD sistem** — volume, brightness, charger, baterai lemah (20/10/5%), dan perangkat Bluetooth tampil sebentar di capsule.
 - **Interview Assist** — popup di pojok layar yang mendengarkan lawan bicara (audio Zoom/Meet atau mikrofon), mentranskrip dengan Whisper lokal, lalu menulis saran jawaban berdasarkan profil/CV di `~/.config/hermes-coucou/interview_profile.md`. Buka dari Sistem → Tools → Interview. Popup bisa digeser dan diperkecil; transkrip tersimpan di `~/.local/share/hermes-coucou/interviews/`.
@@ -110,7 +110,7 @@ qs -p $QBOT ipc call qbot sound false    # matikan efek suara
 qs -p $QBOT ipc call qbot mood dance     # coba ekspresi (sleepy, sweat, dance, …); "" = otomatis
 qs -p $QBOT ipc call qbot status         # state QBot sebagai JSON
 qs -p $QBOT ipc call qbot chat           # buka/tutup chat Claude
-qs -p $QBOT ipc call qbot git            # buka/tutup popup Git
+qs -p $QBOT ipc call qbot git            # buka/tutup tab Git di island
 qs -p $QBOT ipc call qbot lokasi Bandung # kota untuk cuaca & jadwal sholat
 qs -p $QBOT ipc call qbot sky            # cuaca + sholat berikutnya
 qs -p $QBOT ipc call qbot ask "pertanyaan"  # buka chat Claude dan langsung bertanya
