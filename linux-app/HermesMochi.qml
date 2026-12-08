@@ -119,6 +119,13 @@ PanelWindow {
             property string interviewLang: ""  // "" otomatis (en/id), "en", "id"
             property int interviewTop: 80     // posisi popup interview (margin layer-shell)
             property int interviewRight: 24
+            // Cuaca & sholat di capsule. Ganti kota: qs ... ipc call qbot lokasi "Bandung"
+            property string skyName: "Jakarta"
+            property real skyLat: -6.2088
+            property real skyLon: 106.8456
+            property bool skyPrayer: true
+            property bool skyWeather: true
+            property string skyWeatherDay: ""  // hari terakhir cuaca pagi ditampilkan
         }
     }
 
@@ -1082,6 +1089,23 @@ PanelWindow {
             else interviewPopup.start();
             return "ok";
         }
+        // Ringkasan cuaca + sholat berikutnya, sekaligus tampil di capsule.
+        function sky(): string {
+            let w = root.skyWeather;
+            let p = root.skyNextPrayer();
+            if (w) root.showWeatherHud(w, 5000);
+            return settings.skyName + ": " + (w ? w.label + " " + w.temp + "°" : "cuaca belum ada")
+                   + (p ? " · " + p.name + " " + p.time : "");
+        }
+        function lokasi(name: string): string {
+            if (!root.bridgeReady) return "bridge belum siap";
+            root.sendQuietCommand({action: "sky_locate", name: name}, msg => {
+                if (!msg.ok) root.showActionToast(false, msg.message);
+            });
+            return "mencari " + name + "…";
+        }
+        function skyprayer(on: bool): void { settings.skyPrayer = on; }
+        function skyweather(on: bool): void { settings.skyWeather = on; }
         function clipboard(): string {
             if (!root.bridgeReady) return "bridge belum siap";
             if (!clipboardPopup.open) {
@@ -2181,6 +2205,23 @@ PanelWindow {
             interviewPopup.handleEvent(msg);
             break;
 
+        case "SkyStatus":
+            if (Array.isArray(msg.prayers)) root.skyPrayers = msg.prayers;
+            if (msg.weather) root.skyWeather = msg.weather;
+            root.checkSky();
+            break;
+
+        case "SkyLocation":
+            if (msg.ok) {
+                settings.skyName = msg.name;
+                settings.skyLat = msg.lat;
+                settings.skyLon = msg.lon;
+                root.skyPrayerShown = {};
+                root.skyRefresh();
+            }
+            showActionToast(!!msg.ok, msg.ok ? "Lokasi: " + msg.name : msg.message);
+            break;
+
         case "ClipboardList":
             clipboardPopup.handleEvent(msg);
             break;
@@ -2529,6 +2570,73 @@ PanelWindow {
         repeat: true
         triggeredOnStart: true
         onTriggered: if (!fetchReposProcess.running) fetchReposProcess.running = true
+    }
+
+    // ---- Cuaca & waktu sholat: tampil sebentar di capsule seperti HUD baterai ----
+    property var skyPrayers: []          // [{name, time, ts}] hari ini + besok
+    property var skyWeather: null        // {temp, label, icon, raining, rain_soon}
+    property var skyPrayerShown: ({})    // ts → sudah ditampilkan
+    property int skyRainAlertTs: 0       // jam hujan terakhir yang sudah diperingatkan
+
+    function skyRefresh() {
+        sendQuietCommand({action: "sky_status", lat: settings.skyLat, lon: settings.skyLon});
+    }
+
+    function skyNextPrayer() {
+        let now = Date.now() / 1000;
+        for (let i = 0; i < skyPrayers.length; i++) {
+            if (skyPrayers[i].ts > now) return skyPrayers[i];
+        }
+        return null;
+    }
+
+    function showWeatherHud(w, duration) {
+        showHud({icon: papirusIcon("panel", w.icon), text: w.label + " · " + settings.skyName,
+                 value: w.temp + "°", duration: duration || 6000});
+    }
+
+    // Dipanggil tiap 15 detik dan setiap data baru: paling banyak satu HUD per putaran.
+    function checkSky() {
+        let now = Date.now() / 1000;
+        if (settings.skyPrayer) {
+            for (let i = 0; i < skyPrayers.length; i++) {
+                let p = skyPrayers[i];
+                if (now < p.ts || now >= p.ts + 180 || skyPrayerShown[p.ts]) continue;
+                skyPrayerShown[p.ts] = true;
+                playSound("pop");
+                showHud({icon: "file://" + appDir + "assets/prayer.svg", text: "Waktunya sholat " + p.name,
+                         value: p.time, tint: "#34d399", duration: 12000});
+                return;
+            }
+        }
+        let w = skyWeather;
+        if (!settings.skyWeather || !w) return;
+        let today = new Date();
+        let hour = today.getHours();
+        if (hour >= 6 && hour < 11 && settings.skyWeatherDay !== dayKey(today)) {
+            settings.skyWeatherDay = dayKey(today);
+            showWeatherHud(w, 7000);
+            return;
+        }
+        if (w.rain_soon && !w.raining && w.rain_soon.ts !== skyRainAlertTs) {
+            skyRainAlertTs = w.rain_soon.ts;
+            showHud({icon: papirusIcon("panel", "weather-showers"), text: "Hujan sekitar " + w.rain_soon.time,
+                     value: w.rain_soon.chance + "%", tint: "#38bdf8", duration: 8000});
+        }
+    }
+
+    Timer {
+        interval: 15 * 60 * 1000
+        running: root.bridgeReady
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.skyRefresh()
+    }
+    Timer {
+        interval: 15000
+        running: root.skyPrayers.length > 0 || root.skyWeather !== null
+        repeat: true
+        onTriggered: root.checkSky()
     }
 
     // Dev Server State (php artisan serve / npm run dev, dikelola bridge)

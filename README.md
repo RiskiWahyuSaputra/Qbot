@@ -34,6 +34,7 @@ backend integrasi **Hermes Agent**.
 - **Drop QBot ke layar** — drag robot dari panel lalu jatuhkan; pilih aksinya: **Terjemahkan** (paragraf terdekat), **Jelaskan error** (teks di sekitar error terminal: penyebab + langkah perbaikan), atau **Ringkas layar** (seluruh isi layar + nama jendela aktif). Teks dibaca dengan OCR (tesseract) lalu diolah LLM Hermes. Bahasa OCR diatur lewat `HERMES_COUCOU_OCR_LANGS` (default `eng+spa`).
 - **Perintah suara** — "halo qbot, buka chromium dan buka youtube": dikenali lokal, dijalankan, dan dibalas dengan suara.
 - **Now Playing + lirik** — saat Spotify diputar island jadi mini player (cover berputar, baris lirik aktif, visualizer); tab **Musik** berisi cover, kontrol, dan lirik tersinkron dari [LRCLIB](https://lrclib.net) (hanya judul, artis, durasi yang dikirim).
+- **Cuaca & waktu sholat** — capsule menampilkan sebentar "Waktunya sholat Maghrib · 17:59" tepat saat waktunya, cuaca pagi sekali sehari (06.00–11.00), dan peringatan bila hujan diperkirakan dalam 2 jam. Jadwal sholat dihitung lokal (metode Kemenag: Subuh 20°, Isya 18°, ihtiyat 2 menit, selisih ±2 menit dari jadwal resmi); cuaca dari [Open-Meteo](https://open-meteo.com) (hanya koordinat kota yang dikirim). Ganti kota: `qs ... ipc call qbot lokasi "Bandung"`; cek sekarang: `ipc call qbot sky`; matikan: `skyprayer false` / `skyweather false`.
 - **Efek suara** — bunyi saat izin masuk, task selesai, atau gagal (Sistem → Tools untuk mematikan).
 - **Sapaan harian** — sekali per hari Mochi menyapa sesuai jam dengan ringkasan hari aktif terakhir.
 - **Mochi punya suasana** — berkeringat saat CPU ≥ 90%, berjoget saat musik diputar, mengantuk pukul 23.00–05.00.
@@ -111,6 +112,8 @@ qs -p $QBOT ipc call qbot mood dance     # coba ekspresi (sleepy, sweat, dance, 
 qs -p $QBOT ipc call qbot status         # state QBot sebagai JSON
 qs -p $QBOT ipc call qbot chat           # buka/tutup chat Claude
 qs -p $QBOT ipc call qbot clipboard      # buka/tutup riwayat clipboard
+qs -p $QBOT ipc call qbot lokasi Bandung # kota untuk cuaca & jadwal sholat
+qs -p $QBOT ipc call qbot sky            # cuaca + sholat berikutnya
 qs -p $QBOT ipc call qbot ask "pertanyaan"  # buka chat Claude dan langsung bertanya
 qs -p $QBOT ipc call qbot interview        # buka/tutup popup Interview Assist
 qs -p $QBOT ipc call qbot interviewrec     # mulai/stop rekaman interview

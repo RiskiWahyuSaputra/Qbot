@@ -29,6 +29,7 @@ from dev_servers import DevServerManager
 from interview import InterviewAssistant
 from clipboard_history import ClipboardHistory
 from screen_translate import ScreenTranslator
+from sky import Sky
 from voice import VoiceAssistant
 
 IO_TIMEOUT = 5
@@ -356,6 +357,7 @@ class BridgeRuntime:
         self.interview = InterviewAssistant(emit=self.emit)
         self.translator = ScreenTranslator(emit=self.emit)
         self.clipboard = ClipboardHistory(emit=self.emit)
+        self.sky = Sky(emit=self.emit)
         self.voice = VoiceAssistant(emit=self.emit, launcher=self.launcher)
         self.lock = threading.RLock()
         self.pending = {}  # (session_id, request_id) -> ready/submitting/uncertain
@@ -712,6 +714,10 @@ class BridgeRuntime:
                     message = self.clipboard.paste(data.get("entry"), data.get("paste") is not False)
                 elif action == "clip_delete":
                     message = self.clipboard.delete(data.get("entry"))
+                elif action == "sky_status":
+                    message = self.sky.status(data.get("lat"), data.get("lon"))
+                elif action == "sky_locate":
+                    message = self.sky.locate(data.get("name"))
                 elif action == "voice_start":
                     message = self.voice.start()
                 elif action == "voice_stop":
