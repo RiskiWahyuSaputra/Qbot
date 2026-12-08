@@ -57,11 +57,11 @@ PanelWindow {
     // Tab dikelompokkan supaya navigasi muat di island.
     readonly property var tabGroups: [
         {key: "agent", label: "Agent", tabs: [{key: "agent", label: "Agent"}]},
-        {key: "work", label: "Kerja", tabs: [{key: "dev", label: "Dev Server"}, {key: "git", label: "Git"}]},
+        {key: "work", label: "Kerja", tabs: [{key: "dev", label: "Dev Server"}]},
         {key: "system", label: "Sistem", tabs: [{key: "status", label: "Status"}, {key: "tools", label: "Tools"}]},
         {key: "notes", label: "Catatan", tabs: [{key: "notes", label: "Catatan"}]}
     ]
-    readonly property var tabKeys: ["agent", "dev", "git", "status", "tools", "notes", "music"]
+    readonly property var tabKeys: ["agent", "dev", "status", "tools", "notes", "music"]
     property var lastTabInGroup: ({})        // sub-tab terakhir per grup
     readonly property var subTabs: {
         let g = groupOf(activeTab);
@@ -1121,7 +1121,6 @@ PanelWindow {
         if (key === "notes") fetchNotesProcess.running = true;
         else if (key === "status") fetchSysInfoProcess.running = true;
         else if (key === "dev") sendBridgeCommand({ action: "dev_status" });
-        else if (key === "git") fetchReposProcess.running = true;
     }
 
     function cycleTab(step) {
@@ -2493,70 +2492,6 @@ PanelWindow {
                 } catch(e) {}
             }
         }
-    }
-
-    // Status git: repo yang terakhir disentuh di ~/Projects dianggap project aktif.
-    property var gitActive: null
-    property var gitRepos: []
-    property bool gitLoaded: false
-    property var gitReminded: ({})   // "path@unpushed_since" yang sudah diingatkan
-
-    function gitAgo(seconds) {
-        if (!seconds) return "";
-        let sec = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
-        if (sec < 60) return "baru saja";
-        if (sec < 3600) return Math.floor(sec / 60) + " mnt lalu";
-        if (sec < 86400) return Math.floor(sec / 3600) + " jam lalu";
-        return Math.floor(sec / 86400) + " hari lalu";
-    }
-
-    function gitSummary(repo) {
-        let parts = [];
-        if (repo.conflicts) parts.push(repo.conflicts + " konflik");
-        if (repo.staged) parts.push(repo.staged + " staged");
-        if (repo.unstaged) parts.push(repo.unstaged + " diubah");
-        if (repo.untracked) parts.push(repo.untracked + " baru");
-        return parts.length ? parts.join(" · ") : "bersih";
-    }
-
-    // Ingatkan sekali per kelompok commit yang tertahan lama (bukan tiap polling).
-    function checkGitReminders() {
-        for (let i = 0; i < gitRepos.length; i++) {
-            let repo = gitRepos[i];
-            if (!repo.remind_push) continue;
-            let key = repo.path + "@" + repo.unpushed_since;
-            if (gitReminded[key]) continue;
-            gitReminded[key] = true;
-            showNotification("info", {title: "Belum di-push", detail: repo.name + " · " + repo.unpushed + " commit sejak "
-                                      + gitAgo(repo.unpushed_since), color: "#f59e0b", expression: "sweat"});
-            return;
-        }
-    }
-
-    Process {
-        id: fetchReposProcess
-        command: ["python3", root.appDir + "bridge_client.py", "get", "/repos"]
-        running: false
-        stdout: SplitParser {
-            onRead: data => {
-                try {
-                    let r = JSON.parse(data);
-                    if (!Array.isArray(r.repos)) return;
-                    root.gitActive = r.active || null;
-                    root.gitRepos = r.repos;
-                    root.gitLoaded = true;
-                    root.checkGitReminders();
-                } catch (e) {}
-            }
-        }
-    }
-    // Segar tiap 5 detik selama tab Git terbuka; di latar tiap 2 menit untuk pengingat push.
-    Timer {
-        interval: root.islandExpanded && root.activeTab === "git" ? 5000 : 120000
-        running: root.bridgeReady
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: if (!fetchReposProcess.running) fetchReposProcess.running = true
     }
 
     // ---- Cuaca & waktu sholat: tampil sebentar di capsule seperti HUD baterai ----
@@ -6373,169 +6308,6 @@ PanelWindow {
                             }
                         }
                     }
-                }
-
-                // TAB 7: GIT (status project aktif + repo lain yang baru disentuh)
-                ColumnLayout {
-                    visible: root.activeTab === "git"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 6
-
-                    UiText {
-                        text: "PROJECT AKTIF"
-                        color: root.theme.subtext0
-                        font.pixelSize: 11
-                        font.bold: true
-                    }
-
-                    UiText {
-                        visible: !root.gitActive
-                        Layout.fillWidth: true
-                        text: !root.bridgeReady ? "Bridge belum siap…"
-                            : (root.gitLoaded ? "Tidak ada repo git di ~/Projects" : "Membaca repo…")
-                        color: root.theme.subtext0
-                        font.pixelSize: 12
-                    }
-
-                    // Kartu project aktif
-                    Rectangle {
-                        visible: !!root.gitActive
-                        Layout.fillWidth: true
-                        implicitHeight: gitActiveColumn.implicitHeight + 16
-                        radius: 8
-                        color: root.theme.surface0
-                        border.width: 1
-                        border.color: root.gitActive && root.gitActive.remind_push ? "#f59e0b" : "transparent"
-
-                        ColumnLayout {
-                            id: gitActiveColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 8
-                            spacing: 3
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                UiText {
-                                    text: root.gitActive ? root.gitActive.name : ""
-                                    color: root.theme.text
-                                    font.pixelSize: 13
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                                // Branch + posisi terhadap upstream
-                                Rectangle {
-                                    implicitWidth: gitBranchText.implicitWidth + 12
-                                    implicitHeight: 18
-                                    radius: 9
-                                    color: root.theme.surface1
-                                    UiText {
-                                        id: gitBranchText
-                                        anchors.centerIn: parent
-                                        text: {
-                                            let a = root.gitActive;
-                                            if (!a) return "";
-                                            let t = "⎇ " + (a.branch || "?");
-                                            if (a.ahead) t += "  ↑" + a.ahead;
-                                            if (a.behind) t += "  ↓" + a.behind;
-                                            return t;
-                                        }
-                                        color: root.theme.textDim
-                                        font.pixelSize: 10
-                                        font.bold: true
-                                    }
-                                }
-                            }
-
-                            UiText {
-                                Layout.fillWidth: true
-                                text: root.gitActive ? root.gitSummary(root.gitActive) : ""
-                                color: root.gitActive && root.gitActive.conflicts ? "#f87171"
-                                     : (root.gitActive && root.gitActive.changed ? root.theme.textDim : "#22c55e")
-                                font.pixelSize: 11
-                            }
-
-                            UiText {
-                                Layout.fillWidth: true
-                                visible: !!(root.gitActive && root.gitActive.last_subject)
-                                text: root.gitActive ? "“" + root.gitActive.last_subject + "” · " + root.gitAgo(root.gitActive.last_time) : ""
-                                color: root.theme.subtext1
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
-
-                            UiText {
-                                Layout.fillWidth: true
-                                visible: !!(root.gitActive && root.gitActive.unpushed)
-                                text: root.gitActive && root.gitActive.unpushed
-                                      ? "⚠ " + root.gitActive.unpushed + " commit belum di-push · sejak " + root.gitAgo(root.gitActive.unpushed_since)
-                                      : ""
-                                color: root.gitActive && root.gitActive.remind_push ? "#f59e0b" : root.theme.subtext1
-                                font.pixelSize: 11
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
-                        }
-                    }
-
-                    UiText {
-                        visible: root.gitRepos.length > 1
-                        text: "REPO LAIN"
-                        color: root.theme.subtext0
-                        font.pixelSize: 11
-                        font.bold: true
-                    }
-
-                    ListView {
-                        id: gitListView
-                        visible: root.gitRepos.length > 1
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        spacing: 4
-                        clip: true
-                        model: root.gitRepos.slice(1)
-
-                        delegate: Rectangle {
-                            width: gitListView.width
-                            implicitHeight: 26
-                            radius: 6
-                            color: root.theme.mantle
-                            border.width: 1
-                            border.color: modelData.remind_push ? "#f59e0b" : root.theme.surface1
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: 6
-                                Rectangle {
-                                    width: 6; height: 6; radius: 3
-                                    color: modelData.conflicts ? "#f87171" : (modelData.changed ? "#f59e0b" : "#22c55e")
-                                }
-                                UiText {
-                                    text: modelData.name
-                                    color: root.theme.textDim
-                                    font.pixelSize: 11
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                                UiText {
-                                    text: (modelData.changed ? modelData.changed + " ubah  " : "")
-                                          + (modelData.unpushed ? "↑" + modelData.unpushed + "  " : "")
-                                          + (modelData.branch || "")
-                                    color: root.theme.subtext1
-                                    font.pixelSize: 10
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true; Layout.fillHeight: true; visible: root.gitRepos.length <= 1 }
                 }
 
             } // Tutup Panel Kanan (ColumnLayout)

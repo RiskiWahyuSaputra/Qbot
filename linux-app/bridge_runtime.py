@@ -952,7 +952,7 @@ class MochiHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
-        if self.path not in ("/media", "/sysinfo", "/usage", "/gitstatus", "/projects", "/repos", "/notes"):
+        if self.path not in ("/media", "/sysinfo", "/usage", "/gitstatus", "/projects", "/notes"):
             self.send_json(404, {"ok": False, "message": "Unknown path"})
             return
         try:

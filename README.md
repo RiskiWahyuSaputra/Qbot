@@ -26,7 +26,6 @@ backend integrasi **Hermes Agent**.
 - **Status agent coding** — sesi Claude Code dan OpenCode: bekerja, butuh izin, selesai.
 - **Jawab izin & pertanyaan** agent langsung dari island.
 - **Catatan cepat** — `qs ... ipc call qbot note` (mis. `Mod+N`) membuka kolom teks di capsule; Enter simpan, Esc tutup.
-- **Status git** — tab Kerja → Git: repo yang terakhir disentuh di `~/Projects` jadi project aktif (branch, ↑/↓ upstream, file berubah, commit terakhir), plus daftar repo lain. Commit yang belum di-push lebih dari 30 menit memunculkan pengingat sekali.
 - **Alert dev server** — notifikasi saat `serve` atau `npm run dev` mati sendiri.
 - **HUD sistem** — volume, brightness, charger, baterai lemah (20/10/5%), dan perangkat Bluetooth tampil sebentar di capsule.
 - **Interview Assist** — popup di pojok layar yang mendengarkan lawan bicara (audio Zoom/Meet atau mikrofon), mentranskrip dengan Whisper lokal, lalu menulis saran jawaban berdasarkan profil/CV di `~/.config/hermes-coucou/interview_profile.md`. Buka dari Sistem → Tools → Interview. Popup bisa digeser dan diperkecil; transkrip tersimpan di `~/.local/share/hermes-coucou/interviews/`.

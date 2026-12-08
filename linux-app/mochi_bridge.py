@@ -19,7 +19,6 @@ import sys
 import threading
 import time
 
-import git_status
 from bridge_runtime import (
     BridgeHTTPServer, BridgeRuntime, diagnostic, start_ws_listener_thread,
 )
@@ -209,8 +208,7 @@ class ReadEndpoints:
     """Brief per-endpoint caching avoids overlapping expensive local probes."""
     def __init__(self):
         self.functions = {"/media": media, "/sysinfo": sysinfo, "/usage": usage,
-                          "/gitstatus": gitstatus, "/projects": projects,
-                          "/repos": git_status.snapshot}
+                          "/gitstatus": gitstatus, "/projects": projects}
         self.locks = {path: threading.Lock() for path in self.functions}
         self.cache = {}
 
