@@ -1106,15 +1106,6 @@ PanelWindow {
         }
         function skyprayer(on: bool): void { settings.skyPrayer = on; }
         function skyweather(on: bool): void { settings.skyWeather = on; }
-        function clipboard(): string {
-            if (!root.bridgeReady) return "bridge belum siap";
-            if (!clipboardPopup.open) {
-                root.kbdMode = false;      // fokus keyboard pindah ke popup
-                root.islandExpanded = false;
-            }
-            clipboardPopup.toggle();
-            return clipboardPopup.open ? "ok, riwayat clipboard terbuka" : "ok, riwayat clipboard tertutup";
-        }
         function theme(name: string): string {
             if (!root.themePresets[name]) return "tema tidak dikenal: " + name + " (" + root.themeNames.join(", ") + ")";
             settings.theme = name;
@@ -2220,10 +2211,6 @@ PanelWindow {
                 root.skyRefresh();
             }
             showActionToast(!!msg.ok, msg.ok ? "Lokasi: " + msg.name : msg.message);
-            break;
-
-        case "ClipboardList":
-            clipboardPopup.handleEvent(msg);
             break;
 
         case "TranslateStatus":
@@ -6632,12 +6619,6 @@ PanelWindow {
         id: interviewPopup
         host: root
         prefs: settings
-    }
-
-    // Riwayat clipboard (cliphist), dibuka lewat IPC "clipboard" (Mod+Alt+V).
-    ClipboardPopup {
-        id: clipboardPopup
-        host: root
     }
 
     // Robot dan gelembung terjemahan digambar di seluruh layar; hanya gelembung menerima klik.

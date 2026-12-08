@@ -27,7 +27,6 @@ backend integrasi **Hermes Agent**.
 - **Jawab izin & pertanyaan** agent langsung dari island.
 - **Catatan cepat** — `qs ... ipc call qbot note` (mis. `Mod+N`) membuka kolom teks di capsule; Enter simpan, Esc tutup.
 - **Status git** — tab Kerja → Git: repo yang terakhir disentuh di `~/Projects` jadi project aktif (branch, ↑/↓ upstream, file berubah, commit terakhir), plus daftar repo lain. Commit yang belum di-push lebih dari 30 menit memunculkan pengingat sekali.
-- **Riwayat clipboard** — `qs ... ipc call qbot clipboard` (mis. `Mod+Alt+V`) membuka popup berisi riwayat teks dari `cliphist` (perekam `wl-paste --watch` yang sama dengan iNiR, jadi tidak dobel). Ketik untuk mencari, Enter menempel ke jendela asal (Ctrl+Shift+V otomatis di terminal), Shift+Enter hanya menyalin, Del menghapus entri.
 - **Alert dev server** — notifikasi saat `serve` atau `npm run dev` mati sendiri.
 - **HUD sistem** — volume, brightness, charger, baterai lemah (20/10/5%), dan perangkat Bluetooth tampil sebentar di capsule.
 - **Interview Assist** — popup di pojok layar yang mendengarkan lawan bicara (audio Zoom/Meet atau mikrofon), mentranskrip dengan Whisper lokal, lalu menulis saran jawaban berdasarkan profil/CV di `~/.config/hermes-coucou/interview_profile.md`. Buka dari Sistem → Tools → Interview. Popup bisa digeser dan diperkecil; transkrip tersimpan di `~/.local/share/hermes-coucou/interviews/`.
@@ -75,7 +74,6 @@ Opsional / fitur:
 - `playerctl` — kontrol media dari perintah suara
 - `cava` — visualizer mini player saat musik diputar
 - `wl-clipboard` — salin catatan
-- `cliphist`, `wtype` — riwayat clipboard dan tempel otomatis (opsional)
 - `grim` + `slurp` — tombol screenshot
 - `lsof`, `pgrep` — deteksi proses Hermes
 - `pipewire` (`pw-play`) — efek suara notifikasi
@@ -111,7 +109,6 @@ qs -p $QBOT ipc call qbot sound false    # matikan efek suara
 qs -p $QBOT ipc call qbot mood dance     # coba ekspresi (sleepy, sweat, dance, …); "" = otomatis
 qs -p $QBOT ipc call qbot status         # state QBot sebagai JSON
 qs -p $QBOT ipc call qbot chat           # buka/tutup chat Claude
-qs -p $QBOT ipc call qbot clipboard      # buka/tutup riwayat clipboard
 qs -p $QBOT ipc call qbot lokasi Bandung # kota untuk cuaca & jadwal sholat
 qs -p $QBOT ipc call qbot sky            # cuaca + sholat berikutnya
 qs -p $QBOT ipc call qbot ask "pertanyaan"  # buka chat Claude dan langsung bertanya
