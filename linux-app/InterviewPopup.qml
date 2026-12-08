@@ -81,7 +81,8 @@ PanelWindow {
         thinking = false;
         // Asisten suara "halo qbot" dijeda supaya tidak menyahut di tengah interview.
         if (prefs.voice) host.sendBridgeCommand({ action: "voice_stop" });
-        host.sendBridgeCommand({ action: "interview_start", source: prefs.interviewSource, auto: prefs.interviewAuto });
+        host.sendBridgeCommand({ action: "interview_start", source: prefs.interviewSource, auto: prefs.interviewAuto,
+                                 language: prefs.interviewLang });
     }
 
     function stop() {
@@ -121,6 +122,13 @@ PanelWindow {
             break;
         case "InterviewTranscript":
             transcript = transcript.concat([{ seq: msg.seq, text: msg.text || "", time: msg.time || "" }]).slice(-60);
+            break;
+        case "InterviewThinking":
+            // Jawaban mulai disusun. Kartu setengah jadi yang tergantikan (pertanyaan
+            // ternyata berlanjut) dibuang supaya riwayat tidak penuh potongan.
+            answers = answers.filter(a => a.done);
+            answerIndex = 0;
+            thinking = true;
             break;
         case "InterviewAnswer": {
             let list = answers.slice();
@@ -377,6 +385,25 @@ PanelWindow {
                         onClicked: pop.running ? pop.stop() : pop.start()
                     }
                 }
+            }
+
+            // Bahasa pewawancara: Otomatis memilih Inggris/Indonesia per kalimat.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                UiText { text: "Bahasa"; color: pop.theme.subtext0; font.pixelSize: 11; rightPadding: 4 }
+                Repeater {
+                    model: [{key: "", label: "Otomatis"}, {key: "en", label: "English"}, {key: "id", label: "Indonesia"}]
+                    Chip {
+                        required property var modelData
+                        label: modelData.label
+                        tint: "#38bdf8"
+                        active: pop.prefs.interviewLang === modelData.key
+                        enabledChip: !pop.running
+                        onClicked: pop.prefs.interviewLang = modelData.key
+                    }
+                }
+                Item { Layout.fillWidth: true }
             }
 
             // Petunjuk sebelum sesi pertama

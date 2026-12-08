@@ -143,6 +143,39 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("jangan balas SKIP", self.prompts[-1][1]["content"])
         assistant.stop()
 
+    def say(self, assistant, text):
+        """Transkrip baru seperti dari Whisper, tanpa audio."""
+        with assistant.lock:
+            assistant.seq += 1
+            assistant.transcript.append((assistant.seq, text))
+            assistant._schedule_answer()
+
+    def test_ongoing_sound_postpones_but_still_answers(self):
+        assistant = self.assistant(b"")
+        assistant.start("system", True)
+        self.say(assistant, "Tell me about yourself?")
+        start = time.monotonic()
+        # Suara terus muncul (video, musik, "hmm"): dulu jawaban dibatalkan selamanya.
+        while not self.answers(self.events) and time.monotonic() - start < 2:
+            assistant._postpone_answer(assistant.session)
+            time.sleep(0.01)
+        self.assertTrue(self.answers(self.events))
+        self.assertLess(time.monotonic() - start, 0.6)
+        assistant.stop()
+
+    def test_continued_question_is_merged(self):
+        assistant = self.assistant(b"")
+        assistant.start("system", True)
+        self.say(assistant, "Good morning.")
+        self.wait_for(lambda ev: len(self.answers(ev)) == 1)
+        self.say(assistant, "Could you tell me about yourself?")
+        self.wait_for(lambda ev: len(self.answers(ev)) == 2)
+        last = self.answers(self.events)[-1]
+        self.assertEqual(last["question"], "Good morning. Could you tell me about yourself?")
+        thinking = [e for e in self.events if e["event"] == "InterviewThinking"]
+        self.assertEqual(len(thinking), 2)
+        assistant.stop()
+
     def test_capture_ending_reports_error(self):
         assistant = self.assistant(b"", hold=False)
         assistant.start("system", True)
@@ -195,6 +228,111 @@ class FallbackTest(unittest.TestCase):
         finally:
             iv.stream_chat = original
 
+
+
+
+class HedgeTest(unittest.TestCase):
+    def patch_chat(self, behaviours):
+        """behaviours: model -> (delay sebelum teks, potongan teks | Exception)."""
+        def fake_chat(config, messages, timeout=60):
+            delay, result = behaviours[config["model"]]
+            time.sleep(delay)
+            if isinstance(result, Exception):
+                raise result
+            yield from result
+        original = iv.stream_chat
+        iv.stream_chat = fake_chat
+        self.addCleanup(setattr, iv, "stream_chat", original)
+
+    def test_slow_primary_loses_to_backup(self):
+        self.patch_chat({"fast": (2.0, ["lambat"]), "combo": (0.05, ["cadangan ", "menang"])})
+        start = time.monotonic()
+        out = "".join(iv.stream_answer({"models": ["fast", "combo"]}, [], hedge_after=0.1))
+        self.assertEqual(out, "cadangan menang")
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_quick_primary_does_not_start_backup(self):
+        calls = []
+        def fake_chat(config, messages, timeout=60):
+            calls.append(config["model"])
+            yield "utama"
+        original = iv.stream_chat
+        iv.stream_chat = fake_chat
+        self.addCleanup(setattr, iv, "stream_chat", original)
+        self.assertEqual("".join(iv.stream_answer({"models": ["fast", "combo"]}, [], hedge_after=0.5)), "utama")
+        self.assertEqual(calls, ["fast"])
+
+    def test_no_models_raises(self):
+        with self.assertRaises(ValueError):
+            "".join(iv.stream_answer({"models": []}, []))
+
+    def test_start_runs_warmup_only_for_real_llm(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        warmed = threading.Event()
+        t = iv.WhisperTranscriber()
+        t.load = lambda: None
+        a = iv.InterviewAssistant(lambda e: None, transcriber=t, llm=lambda m: iter(()),
+                                  capture=lambda s: FakeProc(b"", False), profile_path=Path(tmp.name) / "p.md",
+                                  log_dir=Path(tmp.name) / "logs", warmup=warmed.set)
+        a.start("system", True)
+        self.assertTrue(warmed.wait(1))
+        a.stop()
+        self.assertIsNone(iv.InterviewAssistant(lambda e: None, llm=lambda m: iter(())).warmup)
+
+class FakeModel:
+    def __init__(self, probs, segments=()):
+        self.probs = probs
+        self.segments = segments
+        self.languages = []
+
+    def detect_language(self, audio):
+        return self.probs[0][0], self.probs[0][1], self.probs
+
+    def transcribe(self, audio, language=None, **kwargs):
+        self.languages.append(language)
+        return iter(self.segments), None
+
+
+class Seg:
+    def __init__(self, text, no_speech_prob, avg_logprob):
+        self.text, self.no_speech_prob, self.avg_logprob = text, no_speech_prob, avg_logprob
+
+
+class LanguageTest(unittest.TestCase):
+    def transcriber(self, probs, segments=(), language=""):
+        t = iv.WhisperTranscriber(language=language)
+        t.model = FakeModel(probs, segments)
+        return t
+
+    def test_auto_only_picks_english_or_indonesian(self):
+        t = self.transcriber([("la", 0.41), ("en", 0.30), ("id", 0.20)])
+        t(b"\0\0" * 1600)
+        self.assertEqual(t.model.languages, ["en"])
+
+    def test_locked_language_skips_detection(self):
+        t = self.transcriber([("id", 0.96), ("en", 0.02)], language="en")
+        t(b"\0\0" * 1600)
+        self.assertEqual(t.model.languages, ["en"])
+
+    def test_confident_text_kept_despite_high_no_speech_prob(self):
+        t = self.transcriber([("en", 0.9)], [Seg(" Tell me about yourself.", 0.73, -0.3),
+                                             Seg(" hmm", 0.9, -1.5)])
+        self.assertEqual(t(b"\0\0" * 1600), "Tell me about yourself.")
+
+    def test_start_sets_language_and_rejects_unknown(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = iv.WhisperTranscriber()
+        a = iv.InterviewAssistant(lambda e: None, transcriber=t, llm=lambda m: iter(()),
+                                  capture=lambda s: FakeProc(b"", False), profile_path=Path(tmp.name) / "p.md",
+                                  log_dir=Path(tmp.name) / "logs")
+        with self.assertRaises(ValueError):
+            a.start("system", True, "fr")
+        t.load = lambda: None
+        a.start("system", True, "en")
+        self.assertEqual((a.language, t.language), ("en", "en"))
+        a.stop()
 
 if __name__ == "__main__":
     unittest.main()

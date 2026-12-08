@@ -116,6 +116,7 @@ PanelWindow {
             property bool voice: true         // dengarkan "halo qbot" dari mikrofon
             property string interviewSource: "system"   // system (Zoom/Meet) | mic (tatap muka)
             property bool interviewAuto: true
+            property string interviewLang: ""  // "" otomatis (en/id), "en", "id"
             property int interviewTop: 80     // posisi popup interview (margin layer-shell)
             property int interviewRight: 24
         }
@@ -224,6 +225,45 @@ PanelWindow {
         repeat: true
         running: true
         onTriggered: claudeLimitsFile.reload()
+    }
+
+    // Pemakaian OpenCode (sesi & token hari ini / 7 hari, sesi terbaru) dari opencode_usage.py.
+    // OpenCode tidak punya rate limit, jadi ditarik berkala saat tab Agent terbuka.
+    property var opencodeUsage: null
+    Process {
+        id: opencodeUsageProc
+        command: ["python3", root.appDir + "opencode_usage.py"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let data = null;
+                try { data = JSON.parse(text); } catch (e) { return; }
+                root.opencodeUsage = data && !data.missing && !data.error ? data : null;
+            }
+        }
+    }
+    function refreshOpencodeUsage() {
+        if (!opencodeUsageProc.running) opencodeUsageProc.running = true;
+    }
+    Timer {
+        interval: 60000
+        repeat: true
+        triggeredOnStart: true
+        running: root.islandExpanded && root.activeTab === "agent"
+        onTriggered: root.refreshOpencodeUsage()
+    }
+    // 112526 -> "113rb", 1_250_000 -> "1,3jt"
+    function compactCount(n) {
+        n = Number(n) || 0;
+        if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(".", ",") + "jt";
+        if (n >= 1e3) return Math.round(n / 1e3) + "rb";
+        return String(n);
+    }
+    function sinceText(ms) {
+        let min = Math.floor((Date.now() - ms) / 60000);
+        if (min < 1) return "baru saja";
+        if (min < 60) return min + " mnt lalu";
+        if (min < 24 * 60) return Math.floor(min / 60) + " jam lalu";
+        return Math.floor(min / 1440) + " hari lalu";
     }
 
     function limitResetMs(win) {
@@ -649,6 +689,13 @@ PanelWindow {
     function grabRobot() {
         if (robotDragging || !largeAvatar.visible) return;
         largeAvatar.grabToImage(result => { root.robotGrab = result; }, Qt.size(160, 160));
+    }
+    // Selama di-drag, foto QBot diambil ulang terus supaya kedip, mata, dan keringatnya ikut hidup.
+    Timer {
+        interval: 80
+        repeat: true
+        running: root.robotDragging && largeAvatar.visible
+        onTriggered: largeAvatar.grabToImage(result => { root.robotGrab = result; }, Qt.size(160, 160))
     }
     property int translateSession: 0
     property real translateX: 0
@@ -1818,6 +1865,7 @@ PanelWindow {
                                       project: sess.project, error: failed,
                                       duration: sess.promptAt ? formatDuration(Date.now() - sess.promptAt) : ""});
             sess.promptAt = 0;
+            if (agent === "opencode") refreshOpencodeUsage();
         } else if (msg.event === "AgentWaiting" && msg.kind === "permission") {
             showNotification("agent_wait", {source: agent, title: "Butuh izin", detail: text + " · jawab di terminal",
                                             color: "#f97316", expression: "angry", project: sess.project});
@@ -2081,6 +2129,7 @@ PanelWindow {
         case "InterviewStatus":
         case "InterviewLevel":
         case "InterviewTranscript":
+        case "InterviewThinking":
         case "InterviewAnswer":
             interviewPopup.handleEvent(msg);
             break;
@@ -3945,14 +3994,17 @@ PanelWindow {
                             Layout.alignment: Qt.AlignHCenter
                             width: 130
                             height: 130
+                            // Redup di wadah, bukan di QBot: foto live untuk robot yang di-drag tetap terang.
+                            opacity: root.robotDragging ? 0.15 : 1
 
                             QCoreBot {
                                 id: largeAvatar
                                 anchors.centerIn: parent
-                                opacity: root.robotDragging ? 0.15 : 1
                                 size: 126
                                 avatarType: root.menuAvatar
-                                expression: root.isDizzy ? "dizzy" : (root.isAngry ? "angry" : (root.hermesWorking ? "working" : (root.ambientExpression || "proud")))
+                                // Saat diangkat QBot panik berkeringat; fotonya ikut terbawa ke kursor.
+                                expression: root.robotDragging ? "sweat"
+                                    : root.isDizzy ? "dizzy" : (root.isAngry ? "angry" : (root.hermesWorking ? "working" : (root.ambientExpression || "proud")))
                                 targetLookX: root.cursorLookX
                                 targetLookY: root.cursorLookY
                             }
@@ -5273,6 +5325,78 @@ PanelWindow {
                         }
                     }
 
+                    // Pemakaian OpenCode: seirama dengan baris limit Claude, tapi tanpa bar
+                    // karena tidak ada kuota; angkanya token & jumlah sesi.
+                    RowLayout {
+                        id: opencodeRow
+                        readonly property var use: root.opencodeUsage
+                        readonly property var last: use && use.recent && use.recent.length > 0 ? use.recent[0] : null
+                        readonly property bool idleWeek: !!use && (!use.week || use.week.sessions === 0)
+                        visible: !!last
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        spacing: 12
+
+                        AgentCharacter { kind: "opencode"; size: 16; animated: false }
+
+                        Repeater {
+                            model: opencodeRow.idleWeek ? [] : [{key: "today", label: "Hari ini"}, {key: "week", label: "Minggu"}]
+
+                            RowLayout {
+                                id: ocItem
+                                required property var modelData
+                                readonly property var win: opencodeRow.use ? opencodeRow.use[modelData.key] : null
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                UiText {
+                                    text: ocItem.modelData.label
+                                    color: root.theme.subtext1; font.pixelSize: 11
+                                }
+                                UiText {
+                                    text: ocItem.win && ocItem.win.tokens ? root.compactCount(ocItem.win.tokens) + " token" : "—"
+                                    color: ocItem.win && ocItem.win.tokens ? root.theme.text : root.theme.subtext0
+                                    font.pixelSize: 11; font.bold: true
+                                }
+                                UiText {
+                                    visible: !!ocItem.win && ocItem.win.sessions > 0
+                                    text: ocItem.win ? ocItem.win.sessions + " sesi" : ""
+                                    color: root.theme.subtext0; font.pixelSize: 10
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                        }
+
+                        // Minggu ini sepi: cukup kabarkan sesi terakhir.
+                        UiText {
+                            visible: opencodeRow.idleWeek
+                            Layout.fillWidth: true
+                            text: opencodeRow.last && root.currentTimeSecs !== ""
+                                  ? "Sesi terakhir " + root.sinceText(opencodeRow.last.updated) + " · " + opencodeRow.last.project : ""
+                            color: root.theme.subtext0; font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+
+                        HoverHandler { id: opencodeHover }
+                        ToolTip {
+                            visible: opencodeHover.hovered
+                            delay: 400
+                            text: {
+                                if (!opencodeRow.use || root.currentTimeSecs === "") return "";
+                                let lines = ["Pemakaian OpenCode · token tanpa cache",
+                                             "Model terakhir: " + (opencodeRow.last ? opencodeRow.last.model : "-"), "Sesi terbaru:"];
+                                let rec = opencodeRow.use.recent || [];
+                                for (let i = 0; i < rec.length; i++) {
+                                    let r = rec[i];
+                                    lines.push("• " + r.project + " — " + (r.title.length > 42 ? r.title.slice(0, 41) + "…" : r.title)
+                                               + "  (" + root.compactCount(r.tokens) + ", " + root.sinceText(r.updated) + ")");
+                                }
+                                return lines.join("\n");
+                            }
+                        }
+                    }
+
                     // Baris 2: kartu sesi utama (yang paling butuh perhatian)
                     Rectangle {
                         id: mainCard
@@ -6151,6 +6275,57 @@ PanelWindow {
             height: 76
             opacity: root.translateBlank ? 0 : 1
 
+            // Fisika "digantung kursor": kecepatan gerak → miring/ayun, gerak vertikal → melar.
+            readonly property bool held: root.translateState === "drag"
+            property real lastX: root.translateX
+            property real lastY: root.translateY
+            property real velX: 0
+            property real velY: 0
+            Connections {
+                target: root
+                function onTranslateXChanged() {
+                    translateRobot.velX = translateRobot.velX * 0.5 + (root.translateX - translateRobot.lastX) * 0.5;
+                    translateRobot.lastX = root.translateX;
+                }
+                function onTranslateYChanged() {
+                    translateRobot.velY = translateRobot.velY * 0.5 + (root.translateY - translateRobot.lastY) * 0.5;
+                    translateRobot.lastY = root.translateY;
+                }
+                function onTranslateStateChanged() {
+                    if (root.translateState === "drag") {
+                        translateRobot.velX = 0;
+                        translateRobot.velY = 0;
+                        robotPickup.restart();
+                    } else if (root.translateState === "capture") {
+                        robotLand.restart();
+                    }
+                }
+            }
+            // Kecepatan meluruh saat kursor berhenti, jadi robot kembali tegak sambil berayun.
+            Timer {
+                interval: 16
+                repeat: true
+                running: translateRobot.held
+                onTriggered: {
+                    translateRobot.velX *= 0.82;
+                    translateRobot.velY *= 0.82;
+                }
+            }
+
+            // Bayangan di bawah: makin kecil saat diangkat tinggi-tinggi.
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height + 4
+                width: translateRobot.held ? 34 : 46
+                height: 8
+                radius: 4
+                color: "black"
+                opacity: translateRobot.held ? 0.22 : 0
+                visible: !!root.robotGrab
+                Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 200 } }
+            }
+
             // Cahaya status di belakang robot; berdenyut selama membaca/menerjemahkan.
             Rectangle {
                 id: robotGlow
@@ -6169,16 +6344,68 @@ PanelWindow {
                 }
             }
 
-            Image {
+            // Ayunan pelan ala bandul selama dipegang (berhenti di tengah saat dilepas).
+            Item {
+                id: robotDangle
                 anchors.fill: parent
-                visible: !!root.robotGrab
-                source: root.robotGrab ? root.robotGrab.url : ""
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
-                // Sedikit miring saat dibawa, seperti diangkat
-                rotation: root.translateState === "drag" ? -8 : 0
-                Behavior on rotation { NumberAnimation { duration: 160 } }
+                transformOrigin: Item.Top
+                SequentialAnimation on rotation {
+                    running: translateRobot.held
+                    loops: Animation.Infinite
+                    onRunningChanged: if (!running) robotDangle.rotation = 0
+                    NumberAnimation { to: 7; duration: 520; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -7; duration: 1040; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0; duration: 520; easing.type: Easing.InOutSine }
+                }
+
+                Image {
+                    id: robotImage
+                    anchors.fill: parent
+                    visible: !!root.robotGrab
+                    source: root.robotGrab ? root.robotGrab.url : ""
+                    cache: false
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    transformOrigin: Item.Top
+                    // Tertinggal di belakang arah gerak, lalu memantul balik (pegas).
+                    rotation: translateRobot.held ? Math.max(-38, Math.min(38, -translateRobot.velX * 2.2)) : 0
+                    Behavior on rotation { SpringAnimation { spring: 4; damping: 0.18; epsilon: 0.2 } }
+                    transform: Scale {
+                        id: robotStretch
+                        origin.x: robotImage.width / 2
+                        origin.y: robotImage.height / 2
+                        readonly property real pull: translateRobot.held ? Math.max(-0.14, Math.min(0.18, Math.abs(translateRobot.velY) * 0.012)) : 0
+                        property real popX: 1
+                        property real popY: 1
+                        xScale: popX * (1 - pull * 0.6)
+                        yScale: popY * (1 + pull)
+                    }
+                }
+            }
+
+            // Diangkat: melar lalu memantul. Dijatuhkan: gepeng sebentar lalu kembali.
+            ParallelAnimation {
+                id: robotPickup
+                SequentialAnimation {
+                    NumberAnimation { target: robotStretch; property: "popY"; from: 0.7; to: 1.18; duration: 120; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: robotStretch; property: "popY"; to: 1; duration: 420; easing.type: Easing.OutElastic; easing.amplitude: 1.2; easing.period: 0.35 }
+                }
+                SequentialAnimation {
+                    NumberAnimation { target: robotStretch; property: "popX"; from: 1.25; to: 0.88; duration: 120; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: robotStretch; property: "popX"; to: 1; duration: 420; easing.type: Easing.OutElastic; easing.amplitude: 1.2; easing.period: 0.35 }
+                }
+            }
+            ParallelAnimation {
+                id: robotLand
+                SequentialAnimation {
+                    NumberAnimation { target: robotStretch; property: "popY"; to: 0.72; duration: 90; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: robotStretch; property: "popY"; to: 1; duration: 380; easing.type: Easing.OutBack; easing.overshoot: 2.2 }
+                }
+                SequentialAnimation {
+                    NumberAnimation { target: robotStretch; property: "popX"; to: 1.25; duration: 90; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: robotStretch; property: "popX"; to: 1; duration: 380; easing.type: Easing.OutBack; easing.overshoot: 2.2 }
+                }
             }
 
             Rectangle {

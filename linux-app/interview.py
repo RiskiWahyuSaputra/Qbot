@@ -31,9 +31,17 @@ END_SILENCE_FRAMES = 27     # ~0.8 dtk hening = akhir kalimat
 MIN_SPEECH_FRAMES = 13      # < ~0.4 dtk suara dianggap noise
 MAX_SEGMENT_FRAMES = 500    # potong paksa tiap 15 dtk agar transkrip tetap mengalir
 ANSWER_DELAY = 0.8          # jeda setelah transkrip terakhir sebelum menjawab
+MAX_ANSWER_WAIT = 2.5       # suara baru menunda jawaban, tapi paling lama selama ini setelah transkrip
+CONTINUATION_WINDOW = 8.0   # transkrip baru sedekat ini setelah jawaban = lanjutan pertanyaan yang sama
+MAX_MERGED_LINES = 4
+HEDGE_AFTER = 4.0           # dtk tanpa teks dari model utama sebelum model cadangan ikut jalan
 MAX_CONTEXT_LINES = 40
 PROFILE_LIMIT = 12000
 SOURCES = {"system": "@DEFAULT_MONITOR@", "mic": "@DEFAULT_SOURCE@"}
+# Mode auto hanya memilih di antara bahasa ini. Deteksi bebas Whisper pada
+# kalimat pendek/logat kental kerap salah tebak (mis. Inggris -> Indonesia)
+# lalu menerjemahkan ucapan, sehingga jawaban ikut berbahasa salah.
+LANGUAGES = ("en", "id")
 # Di 9router, combo default Hermes (reasoning + fallback) butuh ~6-7 dtk sampai
 # token pertama; model flash ini ~2 dtk. Combo tetap dipakai sebagai cadangan.
 FAST_MODEL_9ROUTER = "ag/gemini-3.8-flash-low"
@@ -192,25 +200,91 @@ def load_llm_config():
     return config
 
 
-def stream_answer(config, messages):
-    """Coba tiap model; pindah ke berikutnya hanya bila gagal sebelum teks pertama."""
-    error = ValueError("Endpoint/model LLM belum diatur")
-    for model in config.get("models") or []:
-        produced = False
+def stream_answer(config, messages, hedge_after=None):
+    """Teks dari model pertama yang membalas.
+
+    Model utama dicoba dulu. Bila belum ada teks setelah hedge_after detik, atau
+    model gagal/membalas kosong, model berikutnya ikut dijalankan; yang lebih dulu
+    mengirim teks menang dan sisanya diabaikan. Router kadang menahan permintaan
+    pertama hingga timeout (60 dtk), jadi menunggu berurutan membuat jawaban
+    interview datang terlambat.
+    """
+    models = list(config.get("models") or [])
+    if not models:
+        raise ValueError("Endpoint/model LLM belum diatur")
+    hedge_after = HEDGE_AFTER if hedge_after is None else hedge_after
+    events = queue.Queue()
+    lock = threading.Lock()
+    winner = []
+    cancelled = threading.Event()
+
+    def worker(model):
         try:
             for piece in stream_chat(dict(config, model=model), messages):
-                produced = True
-                yield piece
+                with lock:
+                    if not winner:
+                        winner.append(model)
+                    elif winner[0] != model:
+                        return   # kalah balapan
+                if cancelled.is_set():
+                    return
+                events.put(("piece", model, piece))
+            events.put(("done", model, None))
         except (OSError, ValueError) as exc:   # URLError/HTTPError turunan OSError
-            if produced:
-                raise
-            diagnostic("Model " + model + " gagal, coba cadangan", exc)
-            error = exc
-            continue
-        if produced:
-            return
-        diagnostic("Model " + model + " membalas kosong, coba cadangan")
-    raise error
+            events.put(("error", model, exc))
+
+    started = []
+
+    def launch():
+        model = models[len(started)]
+        started.append(model)
+        threading.Thread(target=worker, args=(model,), daemon=True).start()
+
+    launch()
+    failed = 0
+    error = ValueError("Semua model LLM membalas kosong")
+    try:
+        while True:
+            waiting = not winner and len(started) < len(models)
+            try:
+                kind, model, data = events.get(timeout=hedge_after if waiting else None)
+            except queue.Empty:
+                diagnostic("Model " + started[-1] + " belum membalas " + str(hedge_after) + " dtk, jalankan cadangan")
+                launch()
+                continue
+            if winner and model == winner[0]:
+                if kind == "piece":
+                    yield data
+                    continue
+                if kind == "error":
+                    raise data
+                return
+            if kind == "piece":
+                continue
+            # Model ini selesai tanpa teks atau gagal sebelum teks pertama.
+            failed += 1
+            if kind == "error":
+                error = data
+                diagnostic("Model " + model + " gagal", data)
+            else:
+                diagnostic("Model " + model + " membalas kosong")
+            if winner:
+                continue
+            if len(started) < len(models):
+                launch()
+            elif failed >= len(started):
+                raise error
+    finally:
+        cancelled.set()
+
+
+def warm_up(config=None):
+    """Permintaan kecil saat interview dimulai supaya pertanyaan pertama tidak kena router dingin."""
+    try:
+        for _ in stream_answer(config or load_llm_config(), [{"role": "user", "content": "Balas: ok"}]):
+            pass
+    except (OSError, ValueError) as exc:
+        diagnostic("Pemanasan LLM gagal", exc)
 
 
 def stream_chat(config, messages, timeout=60):
@@ -246,8 +320,23 @@ class WhisperTranscriber:
     def __init__(self, model=None, language=None):
         self.model_name = model or os.environ.get("HERMES_COUCOU_INTERVIEW_WHISPER", "small")
         lang = language if language is not None else os.environ.get("HERMES_COUCOU_INTERVIEW_LANG", "")
-        self.language = lang or None   # None = deteksi otomatis
+        self.language = lang or None   # None = deteksi otomatis (en/id)
         self.model = None
+
+    def set_language(self, language):
+        self.language = language or None
+
+    def pick_language(self, audio):
+        """Bahasa terkunci, atau yang paling mungkin di antara LANGUAGES."""
+        if self.language:
+            return self.language
+        try:
+            _, _, probs = self.model.detect_language(audio)
+        except Exception as exc:   # versi faster-whisper lama / audio terlalu pendek
+            diagnostic("Deteksi bahasa gagal", exc)
+            return None
+        allowed = [(lang, prob) for lang, prob in probs if lang in LANGUAGES]
+        return max(allowed, key=lambda item: item[1])[0] if allowed else None
 
     def load(self):
         if self.model is None:
@@ -259,17 +348,22 @@ class WhisperTranscriber:
         import numpy as np
         self.load()
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        segments, _ = self.model.transcribe(audio, language=self.language, beam_size=1, vad_filter=True,
-                                            condition_on_previous_text=False)
-        return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
+        segments, _ = self.model.transcribe(audio, language=self.pick_language(audio), beam_size=1,
+                                            vad_filter=True, condition_on_previous_text=False)
+        # Aturan Whisper: buang hanya bila "tidak ada suara" DAN teksnya tidak meyakinkan.
+        # no_speech_prob saja sering > 0.6 untuk ucapan jelas (logat, TTS) dan membuang kalimat utuh.
+        return " ".join(s.text.strip() for s in segments
+                        if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)).strip()
 
 
 class InterviewAssistant:
     def __init__(self, emit, transcriber=None, llm=None, capture=None, profile_path=PROFILE_PATH,
-                 log_dir=LOG_DIR, answer_delay=ANSWER_DELAY):
+                 log_dir=LOG_DIR, answer_delay=ANSWER_DELAY, warmup=None):
         self.emit = emit
         self.transcriber = transcriber or WhisperTranscriber()
         self.llm = llm or (lambda messages: stream_answer(load_llm_config(), messages))
+        # LLM asli dipanaskan saat mulai; LLM pengganti (tes) tidak.
+        self.warmup = warmup if warmup is not None else (None if llm else warm_up)
         self.capture = capture or self._parec
         self.profile_path = Path(profile_path)
         self.log_dir = Path(log_dir)
@@ -279,12 +373,15 @@ class InterviewAssistant:
         self.session = 0          # naik tiap start/stop; worker lama berhenti sendiri
         self.generation = 0       # naik tiap jawaban baru; stream lama dibatalkan
         self.source = "system"
+        self.language = ""        # "" = auto (en/id), "en", "id"
         self.auto = True
         self.state = "idle"
         self.transcript = []      # [(seq, text)]
         self.answered_seq = 0
         self.seq = 0
         self.timer = None
+        self.deadline = 0.0       # batas akhir menunda jawaban otomatis (monotonic)
+        self.last_answer = None   # (seq awal pertanyaan, waktu) jawaban otomatis terakhir
         self.log_path = None
         self.segments = queue.Queue(maxsize=8)
 
@@ -293,6 +390,7 @@ class InterviewAssistant:
     def _status(self, state, message=""):
         self.state = state
         self.emit({"event": "InterviewStatus", "state": state, "source": self.source, "auto": self.auto,
+                   "language": self.language,
                    "message": message, "profile": str(self.profile_path),
                    "log": str(self.log_path) if self.log_path else ""})
 
@@ -310,24 +408,33 @@ class InterviewAssistant:
 
     # ---------- perintah dari island ----------
 
-    def start(self, source=None, auto=None):
+    def start(self, source=None, auto=None, language=None):
         source = source or "system"
         if source not in SOURCES:
             raise ValueError("Sumber audio harus system atau mic")
+        language = language or ""
+        if language and language not in LANGUAGES:
+            raise ValueError("Bahasa harus kosong (auto), " + " atau ".join(LANGUAGES))
         with self.lock:
             if self.proc is not None:
                 self._stop_locked()
             self.source = source
+            self.language = language
+            if hasattr(self.transcriber, "set_language"):
+                self.transcriber.set_language(language)
             if auto is not None:
                 self.auto = bool(auto)
             self.session += 1
             session = self.session
             self.transcript, self.answered_seq, self.seq = [], 0, 0
+            self.last_answer = None
             self.segments = queue.Queue(maxsize=8)
             self._ensure_profile()
             self._open_log()
             self.proc = self.capture(source)
             self._status("loading", "Memuat model Whisper…")
+        if self.warmup:
+            threading.Thread(target=self.warmup, daemon=True).start()
         threading.Thread(target=self._read_loop, args=(session, self.proc, self.segments), daemon=True).start()
         threading.Thread(target=self._transcribe_loop, args=(session, self.segments), daemon=True).start()
         return "Interview assist aktif (" + ("audio sistem" if source == "system" else "mikrofon") + ")"
@@ -392,7 +499,7 @@ class InterviewAssistant:
                 was_active = segmenter.active
                 segment = segmenter.feed(frame, level)
                 if segmenter.active and not was_active:
-                    self._cancel_pending_answer(session)   # lawan bicara lanjut bicara
+                    self._postpone_answer(session)   # lawan bicara mungkin melanjutkan pertanyaan
                 now = time.monotonic()
                 if now - last_level_at > 0.25 and abs(level - last_level) > 0.002:
                     last_level, last_level_at = level, now
@@ -446,25 +553,41 @@ class InterviewAssistant:
                 if self.auto:
                     self._schedule_answer()
 
-    def _schedule_answer(self):
+    def _start_timer(self, delay):
         if self.timer is not None:
             self.timer.cancel()
-        self.timer = threading.Timer(self.answer_delay, self._answer)
+        self.timer = threading.Timer(max(0.0, delay), self._answer)
         self.timer.daemon = True
         self.timer.start()
 
-    def _cancel_pending_answer(self, session):
+    def _schedule_answer(self):
+        self.deadline = time.monotonic() + self.answer_delay * MAX_ANSWER_WAIT / ANSWER_DELAY
+        self._start_timer(self.answer_delay)
+
+    def _postpone_answer(self, session):
+        """Suara baru: tunda jawaban sampai batas, jangan batalkan.
+
+        Dulu jawaban dibatalkan setiap ada suara baru, sehingga video, musik
+        latar, atau "hmm" pewawancara membuat jawaban otomatis tidak pernah muncul.
+        """
         with self.lock:
             if self._alive(session) and self.timer is not None:
-                self.timer.cancel()
-                self.timer = None
+                self._start_timer(self.deadline - time.monotonic())
 
     def _answer(self, force=False):
         with self.lock:
             self.timer = None
-            pending = [t for s, t in self.transcript if s > self.answered_seq]
-            if not pending:
+            start = self.answered_seq
+            now = time.monotonic()
+            # Pertanyaan yang terpotong jeda: jawab ulang dengan gabungan kalimatnya.
+            if not force and self.last_answer and now - self.last_answer[1] < CONTINUATION_WINDOW:
+                merged = [s for s, _ in self.transcript if s > self.last_answer[0]]
+                if len(merged) <= MAX_MERGED_LINES:
+                    start = self.last_answer[0]
+            pending = [t for s, t in self.transcript if s > start]
+            if not pending or self.transcript[-1][0] <= self.answered_seq:
                 return
+            self.last_answer = None if force else (start, now)
             self.answered_seq = self.transcript[-1][0]
             self.generation += 1
             generation = self.generation
@@ -489,6 +612,7 @@ class InterviewAssistant:
     def _generate(self, generation, question, context, force):
         qid = "a%d" % generation
         text, shown = "", False
+        self.emit({"event": "InterviewThinking", "qid": qid, "question": question})
         current = lambda: self.generation == generation
         try:
             for piece in self.llm(self._messages(question, context, force)):

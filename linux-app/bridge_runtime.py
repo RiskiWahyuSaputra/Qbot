@@ -691,7 +691,7 @@ class BridgeRuntime:
                     self.dev.emit_status()
                     message = "Status dev server diperbarui"
                 elif action == "interview_start":
-                    message = self.interview.start(data.get("source"), data.get("auto"))
+                    message = self.interview.start(data.get("source"), data.get("auto"), data.get("language"))
                 elif action == "interview_stop":
                     message = self.interview.stop()
                 elif action == "interview_answer":
