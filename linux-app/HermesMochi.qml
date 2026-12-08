@@ -1082,6 +1082,15 @@ PanelWindow {
             else interviewPopup.start();
             return "ok";
         }
+        function clipboard(): string {
+            if (!root.bridgeReady) return "bridge belum siap";
+            if (!clipboardPopup.open) {
+                root.kbdMode = false;      // fokus keyboard pindah ke popup
+                root.islandExpanded = false;
+            }
+            clipboardPopup.toggle();
+            return clipboardPopup.open ? "ok, riwayat clipboard terbuka" : "ok, riwayat clipboard tertutup";
+        }
         function theme(name: string): string {
             if (!root.themePresets[name]) return "tema tidak dikenal: " + name + " (" + root.themeNames.join(", ") + ")";
             settings.theme = name;
@@ -1605,6 +1614,14 @@ PanelWindow {
         bridgeProcess.running = true;
     }
 
+    // Perintah tanpa toast: hasilnya (ActionResult) diteruskan ke callback pemanggil.
+    property var quietCommands: ({})
+    function sendQuietCommand(payload, callback) {
+        let id = sendBridgeCommand(payload);
+        quietCommands[id] = callback || (msg => {});
+        return id;
+    }
+
     function sendBridgeCommand(payload) {
         commandSeq += 1;
         let id = "qml-" + commandSeq;
@@ -2123,6 +2140,12 @@ PanelWindow {
             break;
 
         case "ActionResult":
+            if (msg.id && root.quietCommands[msg.id]) {
+                let callback = root.quietCommands[msg.id];
+                delete root.quietCommands[msg.id];
+                callback(msg);
+                break;
+            }
             if (msg.id && root.autoAllowPending[msg.id]) {
                 // Auto-izin gagal terkirim: tampilkan kartunya supaya dijawab manual.
                 let req = root.autoAllowPending[msg.id];
@@ -2156,6 +2179,10 @@ PanelWindow {
         case "InterviewThinking":
         case "InterviewAnswer":
             interviewPopup.handleEvent(msg);
+            break;
+
+        case "ClipboardList":
+            clipboardPopup.handleEvent(msg);
             break;
 
         case "TranslateStatus":
@@ -6497,6 +6524,12 @@ PanelWindow {
         id: interviewPopup
         host: root
         prefs: settings
+    }
+
+    // Riwayat clipboard (cliphist), dibuka lewat IPC "clipboard" (Mod+Alt+V).
+    ClipboardPopup {
+        id: clipboardPopup
+        host: root
     }
 
     // Robot dan gelembung terjemahan digambar di seluruh layar; hanya gelembung menerima klik.

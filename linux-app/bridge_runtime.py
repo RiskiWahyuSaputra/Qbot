@@ -27,6 +27,7 @@ import uuid
 from bridge_client import MAX_BODY, runtime_directory
 from dev_servers import DevServerManager
 from interview import InterviewAssistant
+from clipboard_history import ClipboardHistory
 from screen_translate import ScreenTranslator
 from voice import VoiceAssistant
 
@@ -354,6 +355,7 @@ class BridgeRuntime:
             emit=self.emit, directory=runtime_directory(), stop=self.stop)
         self.interview = InterviewAssistant(emit=self.emit)
         self.translator = ScreenTranslator(emit=self.emit)
+        self.clipboard = ClipboardHistory(emit=self.emit)
         self.voice = VoiceAssistant(emit=self.emit, launcher=self.launcher)
         self.lock = threading.RLock()
         self.pending = {}  # (session_id, request_id) -> ready/submitting/uncertain
@@ -704,6 +706,12 @@ class BridgeRuntime:
                 elif action == "translate_point":
                     message = self.translator.start(data.get("x"), data.get("y"), data.get("bounds"),
                                                     data.get("session", 0), data.get("mode"))
+                elif action == "clip_list":
+                    message = self.clipboard.list(data.get("query"))
+                elif action == "clip_paste":
+                    message = self.clipboard.paste(data.get("entry"), data.get("paste") is not False)
+                elif action == "clip_delete":
+                    message = self.clipboard.delete(data.get("entry"))
                 elif action == "voice_start":
                     message = self.voice.start()
                 elif action == "voice_stop":
