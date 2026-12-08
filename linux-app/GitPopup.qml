@@ -21,13 +21,17 @@ PanelWindow {
     property string busyText: ""
     property string result: ""
     property bool resultOk: true
-    property string view: "files"          // files | repos
+    property string view: "files"          // files | repos | branches
+    property string mergeConfirm: ""       // branch yang menunggu klik kedua (merge ke main/master)
     property bool pushConfirm: false
 
     readonly property string path: prefs.gitRepo
     readonly property var files: state && state.path === path ? state.files : []
     readonly property int stagedCount: files.filter(f => f.staged).length
     readonly property bool protectedBranch: !!state && (state.branch === "main" || state.branch === "master")
+    readonly property var localBranches: state ? state.branches : []
+    // Branch remote yang belum punya salinan lokal (bisa di-checkout langsung).
+    readonly property var remoteOnly: state ? state.remote_branches.filter(b => state.branches.indexOf(b.substring(b.indexOf("/") + 1)) < 0) : []
 
     screen: host.screen
     visible: open
@@ -119,7 +123,29 @@ PanelWindow {
         }
     }
 
-    Timer { id: confirmReset; interval: 5000; onTriggered: pop.pushConfirm = false }
+    function switchBranch(name) { send("git_switch", {branch: name}, "Pindah branch…"); view = "files"; }
+
+    function createBranch() {
+        let name = newBranch.text.trim();
+        if (!name) { report(false, "Tulis nama branch baru"); newBranch.forceActiveFocus(); return; }
+        send("git_switch", {branch: name, create: true}, "Membuat branch…");
+        newBranch.text = "";
+        view = "files";
+    }
+
+    function mergeBranch(name) {
+        if (protectedBranch && mergeConfirm !== name) {
+            mergeConfirm = name;
+            confirmReset.restart();
+            report(false, "Merge " + name + " langsung ke " + state.branch + "? Klik Merge sekali lagi untuk yakin");
+            return;
+        }
+        mergeConfirm = "";
+        send("git_merge", {branch: name}, "Merge…");
+        view = "files";
+    }
+
+    Timer { id: confirmReset; interval: 8000; onTriggered: { pop.pushConfirm = false; pop.mergeConfirm = ""; } }
 
     component Chip: Rectangle {
         id: chip
@@ -177,6 +203,8 @@ PanelWindow {
                 Rectangle {
                     id: branchChip
                     visible: !!pop.state
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: pop.view = pop.view === "branches" ? "files" : "branches" }
                     implicitWidth: branchText.implicitWidth + 20
                     implicitHeight: 28
                     radius: 14
@@ -186,7 +214,7 @@ PanelWindow {
                     UiText {
                         id: branchText
                         anchors.centerIn: parent
-                        text: pop.state ? "⎇ " + (pop.state.branch || "HEAD terlepas") : ""
+                        text: pop.state ? "⎇ " + (pop.state.branch || "HEAD terlepas") + "  ▾" : ""
                         color: pop.protectedBranch ? "#f59e0b" : pop.theme.textDim
                         font.pixelSize: 12
                         font.bold: true
@@ -250,11 +278,126 @@ PanelWindow {
                 }
             }
 
+            // ---- Branch: pindah, buat baru, merge ke branch aktif ----
+            ColumnLayout {
+                visible: pop.view === "branches"
+                Layout.fillWidth: true
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        radius: 8
+                        color: pop.theme.mantle
+                        border.width: 1
+                        border.color: newBranch.activeFocus ? pop.theme.surface2 : pop.theme.surface1
+                        TextField {
+                            id: newBranch
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            renderType: Text.NativeRendering
+                            font.family: "Roboto"
+                            font.pixelSize: 12
+                            placeholderText: "Nama branch baru, mis. fitur/login"
+                            placeholderTextColor: pop.theme.subtext0
+                            color: pop.theme.text
+                            background: null
+                            verticalAlignment: TextInput.AlignVCenter
+                            leftPadding: 0; rightPadding: 0
+                            Keys.onReturnPressed: pop.createBranch()
+                            Keys.onEnterPressed: pop.createBranch()
+                            Keys.onEscapePressed: pop.view = "files"
+                        }
+                    }
+                    Chip { label: "Buat & pindah"; accent: true; onClicked: pop.createBranch() }
+                }
+
+                ListView {
+                    id: branchList
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight, 8 * 32)
+                    clip: true
+                    spacing: 2
+                    model: pop.localBranches.concat(pop.remoteOnly)
+                    delegate: Rectangle {
+                        id: branchRow
+                        required property var modelData
+                        readonly property bool current: !!pop.state && modelData === pop.state.branch
+                        readonly property bool remote: pop.localBranches.indexOf(modelData) < 0
+                        width: branchList.width
+                        height: 30
+                        radius: 8
+                        color: current ? pop.theme.surface0 : (branchHover.hovered ? pop.theme.mantle : "transparent")
+                        HoverHandler { id: branchHover }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 4
+                            spacing: 6
+                            UiText {
+                                text: branchRow.current ? "●" : (branchRow.remote ? "☁" : "⎇")
+                                color: branchRow.current ? "#22c55e" : pop.theme.subtext0
+                                font.pixelSize: 11
+                            }
+                            UiText {
+                                Layout.fillWidth: true
+                                text: branchRow.modelData + (branchRow.current ? "  (aktif)" : "")
+                                color: branchRow.current ? pop.theme.text : pop.theme.textDim
+                                font.pixelSize: 12
+                                font.bold: branchRow.current
+                                elide: Text.ElideMiddle
+                            }
+                            Chip {
+                                visible: !branchRow.current && branchHover.hovered
+                                implicitHeight: 24
+                                label: "Pindah"
+                                onClicked: pop.switchBranch(branchRow.modelData)
+                            }
+                            Chip {
+                                visible: !branchRow.current && !!pop.state && !!pop.state.branch
+                                         && (branchHover.hovered || pop.mergeConfirm === branchRow.modelData)
+                                implicitHeight: 24
+                                label: pop.mergeConfirm === branchRow.modelData ? "Yakin merge?" : "Merge ke " + pop.state.branch
+                                onClicked: pop.mergeBranch(branchRow.modelData)
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- Perubahan ----
             ColumnLayout {
                 visible: pop.view === "files"
                 Layout.fillWidth: true
                 spacing: 4
+
+                // Merge berhenti karena konflik: selesaikan file lalu commit, atau batalkan.
+                Rectangle {
+                    visible: !!pop.state && pop.state.merging
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    radius: 8
+                    color: Qt.rgba(0.97, 0.44, 0.44, 0.12)
+                    border.width: 1
+                    border.color: "#f87171"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 4
+                        UiText {
+                            Layout.fillWidth: true
+                            text: "Merge berhenti karena konflik. Perbaiki file merah, add, lalu commit."
+                            color: "#fca5a5"
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                        Chip { implicitHeight: 26; label: "Batalkan merge"; onClicked: pop.send("git_merge_abort", {}, "Membatalkan…") }
+                    }
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
