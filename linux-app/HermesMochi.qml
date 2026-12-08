@@ -120,6 +120,7 @@ PanelWindow {
             property int interviewTop: 80     // posisi popup interview (margin layer-shell)
             property int interviewRight: 24
             // Cuaca & sholat di capsule. Ganti kota: qs ... ipc call qbot lokasi "Bandung"
+            property string gitRepo: ""      // repo terakhir di popup Git
             property string skyName: "Jakarta"
             property real skyLat: -6.2088
             property real skyLon: 106.8456
@@ -1106,6 +1107,11 @@ PanelWindow {
         }
         function skyprayer(on: bool): void { settings.skyPrayer = on; }
         function skyweather(on: bool): void { settings.skyWeather = on; }
+        function git(): string {
+            if (!root.bridgeReady) return "bridge belum siap";
+            root.toggleGitPopup();
+            return gitPopup.open ? "ok, popup git terbuka" : "ok, popup git tertutup";
+        }
         function theme(name: string): string {
             if (!root.themePresets[name]) return "tema tidak dikenal: " + name + " (" + root.themeNames.join(", ") + ")";
             settings.theme = name;
@@ -2195,6 +2201,13 @@ PanelWindow {
             interviewPopup.handleEvent(msg);
             break;
 
+        case "GitRepos":
+        case "GitState":
+        case "GitResult":
+        case "GitMessage":
+            gitPopup.handleEvent(msg);
+            break;
+
         case "SkyStatus":
             if (Array.isArray(msg.prayers)) root.skyPrayers = msg.prayers;
             if (msg.weather) root.skyWeather = msg.weather;
@@ -2583,6 +2596,10 @@ PanelWindow {
     }
 
     function launchTool(name) {
+        if (name === "git") {
+            toggleGitPopup();
+            return;
+        }
         if (name === "interview") {
             interviewPopup.show();
             islandExpanded = false;
@@ -5933,7 +5950,7 @@ PanelWindow {
                     UiText { text: "Buka cepat"; color: root.theme.subtext1; font.pixelSize: 11; font.bold: true }
 
                     GridLayout {
-                        columns: 5
+                        columns: 6
                         Layout.fillWidth: true
                         columnSpacing: 6
 
@@ -5943,7 +5960,8 @@ PanelWindow {
                                 {key: "terminal", label: "Kitty", sub: "Terminal", bot: "white"},
                                 {key: "files", label: "File", sub: "Jelajahi folder", bot: "amber"},
                                 {key: "screenshot", label: "Screenshot", sub: "Pilih area", bot: "green"},
-                                {key: "interview", label: "Interview", sub: "Saran jawaban", bot: "kirby"}
+                                {key: "interview", label: "Interview", sub: "Saran jawaban", bot: "kirby"},
+                                {key: "git", label: "Git", sub: "Commit & PR", bot: "freddy"}
                             ]
 
                             Rectangle {
@@ -6391,6 +6409,21 @@ PanelWindow {
         id: interviewPopup
         host: root
         prefs: settings
+    }
+
+    // Popup Git (GitPopup.qml): add, commit, push, branch, merge, PR.
+    GitPopup {
+        id: gitPopup
+        host: root
+        prefs: settings
+    }
+
+    function toggleGitPopup() {
+        if (!gitPopup.open) {
+            kbdMode = false;          // fokus keyboard pindah ke popup
+            islandExpanded = false;
+        }
+        gitPopup.toggle();
     }
 
     // Robot dan gelembung terjemahan digambar di seluruh layar; hanya gelembung menerima klik.
