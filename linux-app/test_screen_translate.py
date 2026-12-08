@@ -8,8 +8,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import screen_translate
-from screen_translate import (ScreenTranslator, nearest_paragraph, parse_tsv, read_text_near,
-                              region_around)
+from screen_translate import (EXPLAIN_PROMPT, SUMMARY_PROMPT, ScreenTranslator, active_window,
+                              error_region, nearest_paragraph, parse_tsv, read_error_text,
+                              read_screen_text, read_text_near, region_around)
 
 HEADER = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
 
@@ -152,6 +153,80 @@ class TranslatorTest(unittest.TestCase):
         for args in [("a", 1, [0, 0, 1, 1]), (1, 1, [0, 0, 0, 0]), (1, 1, None), (1, 1, [0, 0, 1]), (True, 1, [0, 0, 1, 1])]:
             with self.assertRaises(ValueError):
                 translator.start(*args)
+
+
+
+def fake_capture(tsv, calls=None):
+    def run(cmd, **kwargs):
+        if calls is not None:
+            calls.append(cmd)
+        if cmd[0] == "grim":
+            Path(cmd[-1]).write_bytes(b"x")
+            return subprocess.CompletedProcess(cmd, 0)
+        if cmd[0] == "niri":
+            raise FileNotFoundError("niri")
+        return subprocess.CompletedProcess(cmd, 0, stdout=tsv)
+    return run
+
+
+class ModeTest(unittest.TestCase):
+    def test_error_region_is_mostly_above_point(self):
+        self.assertEqual(error_region(960, 800, (0, 0, 1920, 1080)), (160, 384, 1600, 640))
+        self.assertEqual(error_region(10, 10, (0, 0, 1920, 1080)), (0, 0, 1600, 640))
+        self.assertEqual(error_region(10, 10, (0, 0, 800, 400)), (0, 0, 800, 400))
+
+    def test_error_text_keeps_all_lines_in_reading_order(self):
+        tsv = (HEADER + word(2, 1, 0, 200, "TypeError:") + word(1, 1, 0, 0, "Traceback")
+               + word(3, 1, 400, 0, "kanan"))
+        calls = []
+        text = read_error_text(960, 800, (0, 0, 1920, 1080), run=fake_capture(tsv, calls))
+        self.assertEqual(text, "Traceback\nkanan\nTypeError:")
+        self.assertIn("160,384 1600x640", calls[0])
+
+    def test_screen_text_captures_whole_screen_and_names_window(self):
+        calls = []
+
+        def run(cmd, **kwargs):
+            if cmd[:2] == ["niri", "msg"]:
+                data = ('[{"id": 1, "is_focused": true, "active_window_id": 9}]' if cmd[-1] == "workspaces"
+                        else '[{"id": 9, "app_id": "chromium", "title": "Docs"}]')
+                return subprocess.CompletedProcess(cmd, 0, stdout=data)
+            return fake_capture(HEADER + word(1, 1, 0, 0, "Isi"), calls)(cmd, **kwargs)
+        text = read_screen_text(5, 5, (0, 0, 1920, 1080), run=run)
+        self.assertEqual(text, "Jendela: chromium — Docs\n\nIsi")
+        self.assertIn("0,0 1920x1080", calls[0])
+
+    def test_window_name_is_optional(self):
+        self.assertEqual(active_window(fake_capture(HEADER)), "")
+        self.assertEqual(read_screen_text(5, 5, (0, 0, 100, 100), run=fake_capture(HEADER + word(1, 1, 0, 0, "x"))), "x")
+
+    def test_modes_use_their_reader_prompt_and_error(self):
+        for mode, prompt, failed in (("explain", EXPLAIN_PROMPT, "Gagal menjelaskan error"),
+                                     ("summarize", SUMMARY_PROMPT, "Gagal meringkas")):
+            seen, events = {}, []
+
+            def llm(messages):
+                seen["messages"] = messages
+                return iter(["ok"])
+            translator = ScreenTranslator(events.append, llm=llm, readers={mode: lambda *a: "teks " + mode})
+            translator._run(1, 2, (0, 0, 10, 10), 1, mode)
+            self.assertEqual(seen["messages"][0]["content"], prompt)
+            self.assertEqual(seen["messages"][1]["content"], "teks " + mode)
+            self.assertEqual(events[-1]["state"], "done")
+
+            def bad_llm(messages):
+                raise RuntimeError("down")
+                yield
+            events = []
+            ScreenTranslator(events.append, llm=bad_llm, readers={mode: lambda *a: "x"})._run(1, 2, (0, 0, 10, 10), 1, mode)
+            self.assertEqual(events[-1]["message"], failed)
+
+    def test_start_rejects_unknown_mode_and_accepts_none(self):
+        translator = ScreenTranslator(lambda e: None, reader=lambda *a: "", llm=lambda m: iter(()))
+        with self.assertRaises(ValueError):
+            translator.start(1, 1, [0, 0, 1, 1], 0, "hapus")
+        self.assertEqual(translator.start(1, 1, [0, 0, 1, 1], 0, None), "Menerjemahkan…")
+        self.assertEqual(translator.start(1, 1, [0, 0, 1, 1], 0, "explain"), "Menjelaskan error…")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ backend integrasi **Hermes Agent**.
 - **Alert dev server** — notifikasi saat `serve` atau `npm run dev` mati sendiri.
 - **HUD sistem** — volume, brightness, charger, baterai lemah (20/10/5%), dan perangkat Bluetooth tampil sebentar di capsule.
 - **Interview Assist** — popup di pojok layar yang mendengarkan lawan bicara (audio Zoom/Meet atau mikrofon), mentranskrip dengan Whisper lokal, lalu menulis saran jawaban berdasarkan profil/CV di `~/.config/hermes-coucou/interview_profile.md`. Buka dari Sistem → Tools → Interview. Popup bisa digeser dan diperkecil; transkrip tersimpan di `~/.local/share/hermes-coucou/interviews/`.
-- **Terjemah layar** — drag robot dari panel ke dekat teks: paragraf terdekat dibaca dengan OCR (tesseract) lalu diterjemahkan LLM Hermes. Bahasa OCR diatur lewat `HERMES_COUCOU_OCR_LANGS` (default `eng+spa`).
+- **Drop QBot ke layar** — drag robot dari panel lalu jatuhkan; pilih aksinya: **Terjemahkan** (paragraf terdekat), **Jelaskan error** (teks di sekitar error terminal: penyebab + langkah perbaikan), atau **Ringkas layar** (seluruh isi layar + nama jendela aktif). Teks dibaca dengan OCR (tesseract) lalu diolah LLM Hermes. Bahasa OCR diatur lewat `HERMES_COUCOU_OCR_LANGS` (default `eng+spa`).
 - **Perintah suara** — "halo qbot, buka chromium dan buka youtube": dikenali lokal, dijalankan, dan dibalas dengan suara.
 - **Now Playing + lirik** — saat Spotify diputar island jadi mini player (cover berputar, baris lirik aktif, visualizer); tab **Musik** berisi cover, kontrol, dan lirik tersinkron dari [LRCLIB](https://lrclib.net) (hanya judul, artis, durasi yang dikirim).
 - **Efek suara** — bunyi saat izin masuk, task selesai, atau gagal (Sistem → Tools untuk mematikan).

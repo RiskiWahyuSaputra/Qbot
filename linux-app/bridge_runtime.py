@@ -703,7 +703,7 @@ class BridgeRuntime:
                     message = "Status interview diperbarui"
                 elif action == "translate_point":
                     message = self.translator.start(data.get("x"), data.get("y"), data.get("bounds"),
-                                                    data.get("session", 0))
+                                                    data.get("session", 0), data.get("mode"))
                 elif action == "voice_start":
                     message = self.voice.start()
                 elif action == "voice_stop":

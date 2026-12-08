@@ -678,9 +678,23 @@ PanelWindow {
     }
 
     // Terjemah layar: robot di-drag keluar island lalu dijatuhkan di dekat teks.
-    // idle | drag | capture (menunggu island menutup, lalu difoto) | reading (OCR) | working | done | error
+    // idle | drag | choose (menu aksi setelah dijatuhkan) | capture (menunggu island menutup, lalu difoto)
+    // | reading (OCR) | working | done | error
     // Robot tetap tampil; hanya disembunyikan satu frame saat grim memfoto layar (translateBlank).
     property string translateState: "idle"
+    // Aksi setelah QBot dijatuhkan: translate | explain (jelaskan error) | summarize (ringkas layar)
+    property string translateMode: "translate"
+    readonly property var translateModes: [
+        {key: "translate", label: "Terjemahkan", busy: "Menerjemahkan…", title: ""},
+        {key: "explain", label: "Jelaskan error", busy: "Menjelaskan error…", title: "JELASKAN ERROR"},
+        {key: "summarize", label: "Ringkas layar", busy: "Meringkas…", title: "RINGKASAN LAYAR"}
+    ]
+    function translateModeInfo(key) {
+        for (let i = 0; i < translateModes.length; i++) {
+            if (translateModes[i].key === key) return translateModes[i];
+        }
+        return translateModes[0];
+    }
     property bool translateBlank: false
     // Foto QBot 3D dari island (grabToImage), dipakai sebagai robot yang di-drag: bentuknya
     // sama persis tanpa View3D di window kedua (itu membuat QBot crash).
@@ -725,10 +739,17 @@ PanelWindow {
         let capsule = islandCapsule.mapToItem(null, 0, 0);
         let insideIsland = translateX >= windowLeft + capsule.x && translateX <= windowLeft + capsule.x + islandCapsule.width
                            && translateY <= capsule.y + islandCapsule.height;
-        translateState = insideIsland ? "idle" : "capture";
+        translateState = insideIsland ? "idle" : "choose";
         if (insideIsland) return;
         kbdMode = false;
         islandExpanded = false;
+    }
+
+    // Pilihan dari menu setelah drop: tunggu menu dan island hilang, lalu foto layar.
+    function chooseTranslate(mode) {
+        if (translateState !== "choose") return;
+        translateMode = mode;
+        translateState = "capture";
         translateCapture.restart();
     }
 
@@ -771,7 +792,8 @@ PanelWindow {
             translateBlankGuard.restart();
             let area = root.screen;
             root.sendBridgeCommand({action: "translate_point", x: Math.round(root.translateX + area.x), y: Math.round(root.translateY + area.y),
-                                    bounds: [area.x, area.y, area.width, area.height], session: root.translateSession});
+                                    bounds: [area.x, area.y, area.width, area.height], session: root.translateSession,
+                                    mode: root.translateMode});
         }
     }
     // Pengaman: bila bridge tidak membalas, robot jangan tersembunyi selamanya.
@@ -781,8 +803,9 @@ PanelWindow {
         onTriggered: root.translateBlank = false
     }
     Timer {
-        interval: root.translateState === "error" ? 4000 : 30000
-        running: (root.translateState === "done" || root.translateState === "error") && !translateBubbleHover.hovered
+        interval: root.translateState === "error" ? 4000 : (root.translateState === "choose" ? 10000 : 30000)
+        running: (root.translateState === "done" || root.translateState === "error" || root.translateState === "choose")
+                 && !translateBubbleHover.hovered
         onTriggered: root.closeTranslate()
     }
 
@@ -6524,7 +6547,7 @@ PanelWindow {
                         translateRobot.velX = 0;
                         translateRobot.velY = 0;
                         robotPickup.restart();
-                    } else if (root.translateState === "capture") {
+                    } else if (root.translateState === "choose") {
                         robotLand.restart();
                     }
                 }
@@ -6666,7 +6689,7 @@ PanelWindow {
             readonly property bool below: root.translateY + 44 + height < translateOverlay.height - 12
             visible: root.translateState !== "drag" && root.translateState !== "capture"
             opacity: root.translateBlank ? 0 : 1
-            width: 380
+            width: root.translateState === "choose" ? 300 : (root.translateMode === "translate" ? 380 : 460)
             height: visible ? bubbleColumn.implicitHeight + 24 : 0
             x: Math.max(12, Math.min(translateOverlay.width - width - 12, root.translateX - width / 2))
             y: below ? root.translateY + 44 : Math.max(12, root.translateY - 44 - height)
@@ -6682,25 +6705,74 @@ PanelWindow {
                 width: parent.width - 28
                 spacing: 6
 
+                // Menu setelah QBot dijatuhkan
                 UiText {
-                    visible: text !== ""
+                    visible: root.translateState === "choose"
+                    text: "QBot bantu apa di sini?"
+                    color: root.theme.subtext0
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+                Flow {
+                    visible: root.translateState === "choose"
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                        model: root.translateModes.concat([{key: "", label: "Batal"}])
+                        Rectangle {
+                            required property var modelData
+                            implicitWidth: modeLabel.implicitWidth + 20
+                            implicitHeight: 26
+                            radius: 13
+                            color: modeHover.hovered ? root.theme.surface2 : root.theme.surface0
+                            border.width: 1
+                            border.color: root.theme.surface1
+                            UiText {
+                                id: modeLabel
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                color: modelData.key ? root.theme.text : root.theme.subtext1
+                                font.pixelSize: 12
+                                font.bold: !!modelData.key
+                            }
+                            HoverHandler { id: modeHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: modelData.key ? root.chooseTranslate(modelData.key) : root.closeTranslate()
+                            }
+                        }
+                    }
+                }
+
+                UiText {
+                    visible: root.translateState !== "choose" && root.translateModeInfo(root.translateMode).title !== ""
+                    text: root.translateModeInfo(root.translateMode).title
+                    color: root.theme.accent
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+                UiText {
+                    visible: text !== "" && root.translateState !== "choose"
                     Layout.fillWidth: true
                     text: root.translateSource
                     color: root.theme.subtext0
                     font.pixelSize: 11
                     elide: Text.ElideRight
+                    maximumLineCount: 1
                 }
                 UiText {
+                    visible: root.translateState !== "choose"
                     Layout.fillWidth: true
                     text: root.translateState === "error" ? root.translateError
-                        : root.translateState === "reading" ? "Membaca teks…" : (root.translateText || "Menerjemahkan…")
+                        : root.translateState === "reading" ? "Membaca teks…"
+                        : (root.translateText || root.translateModeInfo(root.translateMode).busy)
                     color: root.translateState === "error" ? "#f87171" : (root.translateText ? root.theme.text : root.theme.subtext1)
                     font.pixelSize: 13
                     wrapMode: Text.WordWrap
-                    maximumLineCount: 12
+                    maximumLineCount: root.translateMode === "translate" ? 12 : 20
                     elide: Text.ElideRight
                 }
                 RowLayout {
+                    visible: root.translateState !== "choose"
                     Layout.fillWidth: true
                     spacing: 14
                     Item { Layout.fillWidth: true }
