@@ -27,6 +27,7 @@ import uuid
 from bridge_client import MAX_BODY, runtime_directory
 from dev_servers import DevServerManager
 from interview import InterviewAssistant
+from git_ops import GitOps
 from screen_translate import ScreenTranslator
 from sky import Sky
 from voice import VoiceAssistant
@@ -356,6 +357,7 @@ class BridgeRuntime:
         self.interview = InterviewAssistant(emit=self.emit)
         self.translator = ScreenTranslator(emit=self.emit)
         self.sky = Sky(emit=self.emit)
+        self.git = GitOps(emit=self.emit)
         self.voice = VoiceAssistant(emit=self.emit, launcher=self.launcher)
         self.lock = threading.RLock()
         self.pending = {}  # (session_id, request_id) -> ready/submitting/uncertain
@@ -706,6 +708,31 @@ class BridgeRuntime:
                 elif action == "translate_point":
                     message = self.translator.start(data.get("x"), data.get("y"), data.get("bounds"),
                                                     data.get("session", 0), data.get("mode"))
+                elif action == "git_repos":
+                    message = self.git.list_repos()
+                elif action == "git_state":
+                    message = self.git.state(data.get("path"))
+                elif action == "git_stage":
+                    message = self.git.stage(data.get("path"), data.get("files"), data.get("staged") is not False)
+                elif action == "git_commit":
+                    message = self.git.commit(data.get("path"), data.get("message"), data.get("all") is True)
+                elif action == "git_push":
+                    message = self.git.push(data.get("path"))
+                elif action == "git_pull":
+                    message = self.git.pull(data.get("path"))
+                elif action == "git_fetch":
+                    message = self.git.fetch(data.get("path"))
+                elif action == "git_switch":
+                    message = self.git.switch(data.get("path"), data.get("branch"), data.get("create") is True)
+                elif action == "git_merge":
+                    message = self.git.merge(data.get("path"), data.get("branch"))
+                elif action == "git_merge_abort":
+                    message = self.git.merge_abort(data.get("path"))
+                elif action == "git_pr":
+                    message = self.git.pull_request(data.get("path"), data.get("base"), data.get("title"),
+                                                    data.get("body") or "")
+                elif action == "git_suggest":
+                    message = self.git.suggest(data.get("path"))
                 elif action == "sky_status":
                     message = self.sky.status(data.get("lat"), data.get("lon"))
                 elif action == "sky_locate":
