@@ -21,7 +21,9 @@ PanelWindow {
     property string busyText: ""
     property string result: ""
     property bool resultOk: true
-    property string view: "files"          // files | repos | branches
+    property string view: "files"          // files | repos | branches | pr
+    property string prBase: ""
+    property string prUrl: ""
     property string mergeConfirm: ""       // branch yang menunggu klik kedua (merge ke main/master)
     property bool pushConfirm: false
 
@@ -74,9 +76,28 @@ PanelWindow {
         result = text || "";
     }
 
+    function openPr() {
+        if (!state) return;
+        let candidates = localBranches.filter(b => b !== state.branch);
+        prBase = candidates.indexOf(state.default_branch) >= 0 ? state.default_branch : (candidates[0] || "");
+        prTitle.text = state.last_subject || state.branch;
+        prBody.text = "";
+        view = "pr";
+        prTitle.forceActiveFocus();
+    }
+
+    function createPr() {
+        if (!prBase) { report(false, "Pilih base branch"); return; }
+        if (!prTitle.text.trim()) { report(false, "Judul PR kosong"); prTitle.forceActiveFocus(); return; }
+        prUrl = "";
+        send("git_pr", {base: prBase, title: prTitle.text.trim(), body: prBody.text.trim()}, "Membuat PR…");
+        view = "files";
+    }
+
     function selectRepo(repoPath) {
         prefs.gitRepo = repoPath;
         state = null;
+        prUrl = "";
         view = "files";
         refresh();
     }
@@ -106,7 +127,8 @@ PanelWindow {
         switch (msg.event) {
         case "GitRepos":
             repos = msg.repos || [];
-            if (!path && repos.length) selectRepo(repos[0].path);
+            // Repo tersimpan sudah dihapus/dipindah: pakai repo yang terakhir disentuh.
+            if (repos.length && !repos.some(r => r.path === path)) selectRepo(repos[0].path);
             break;
         case "GitState":
             if (msg.path === path) { state = msg; busy = false; }
@@ -115,6 +137,7 @@ PanelWindow {
             busy = false;
             report(msg.ok, msg.message);
             if (msg.ok && msg.action === "commit") message.text = "";
+            if (msg.action === "pr" && msg.url) prUrl = msg.url;
             break;
         case "GitMessage":
             if (msg.reset) message.text = "";
@@ -369,6 +392,107 @@ PanelWindow {
                 }
             }
 
+            // ---- Pull request (gh) ----
+            ColumnLayout {
+                visible: pop.view === "pr"
+                Layout.fillWidth: true
+                spacing: 8
+
+                UiText {
+                    text: "PULL REQUEST · " + (pop.state ? pop.state.branch : "") + " → " + (pop.prBase || "?")
+                    color: pop.theme.subtext0
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+                UiText {
+                    visible: !!pop.state && pop.protectedBranch
+                    Layout.fillWidth: true
+                    text: "Kamu sedang di " + (pop.state ? pop.state.branch : "") + ". Buat branch fitur dulu (klik chip branch) lalu commit di sana."
+                    color: "#f59e0b"
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    UiText { text: "Base:"; color: pop.theme.subtext1; font.pixelSize: 12; height: 26; verticalAlignment: Text.AlignVCenter }
+                    Repeater {
+                        model: pop.state ? pop.localBranches.filter(b => b !== pop.state.branch) : []
+                        Chip {
+                            required property var modelData
+                            implicitHeight: 26
+                            label: modelData
+                            accent: modelData === pop.prBase
+                            onClicked: pop.prBase = modelData
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 32
+                    radius: 8
+                    color: pop.theme.mantle
+                    border.width: 1
+                    border.color: prTitle.activeFocus ? pop.theme.surface2 : pop.theme.surface1
+                    TextField {
+                        id: prTitle
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        renderType: Text.NativeRendering
+                        font.family: "Roboto"
+                        font.pixelSize: 13
+                        placeholderText: "Judul PR"
+                        placeholderTextColor: pop.theme.subtext0
+                        color: pop.theme.text
+                        background: null
+                        verticalAlignment: TextInput.AlignVCenter
+                        leftPadding: 0; rightPadding: 0
+                        Keys.onReturnPressed: pop.createPr()
+                        Keys.onEnterPressed: pop.createPr()
+                        Keys.onEscapePressed: pop.view = "files"
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 64
+                    radius: 8
+                    color: pop.theme.mantle
+                    border.width: 1
+                    border.color: prBody.activeFocus ? pop.theme.surface2 : pop.theme.surface1
+                    TextArea {
+                        id: prBody
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        renderType: Text.NativeRendering
+                        font.family: "Roboto"
+                        font.pixelSize: 12
+                        wrapMode: TextEdit.Wrap
+                        placeholderText: "Deskripsi (opsional)"
+                        placeholderTextColor: pop.theme.subtext0
+                        color: pop.theme.text
+                        background: null
+                        Keys.onEscapePressed: pop.view = "files"
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    UiText {
+                        Layout.fillWidth: true
+                        text: pop.state && (!pop.state.upstream || pop.state.ahead) ? "Branch akan di-push dulu otomatis." : ""
+                        color: pop.theme.subtext0
+                        font.pixelSize: 11
+                    }
+                    Chip { label: "Batal"; onClicked: pop.view = "files" }
+                    Chip {
+                        label: "Buat PR"
+                        accent: true
+                        enabledChip: !!pop.prBase && !pop.protectedBranch
+                        onClicked: pop.createPr()
+                    }
+                }
+            }
+
             // ---- Perubahan ----
             ColumnLayout {
                 visible: pop.view === "files"
@@ -542,6 +666,11 @@ PanelWindow {
                 }
                 Item { Layout.fillWidth: true }
                 Chip {
+                    visible: !!pop.state && pop.state.github
+                    label: "PR"
+                    onClicked: pop.view === "pr" ? pop.view = "files" : pop.openPr()
+                }
+                Chip {
                     label: "Pull" + (pop.state && pop.state.behind ? " ↓" + pop.state.behind : "")
                     enabledChip: !!pop.state && !!pop.state.upstream
                     onClicked: pop.send("git_pull", {}, "Pull…")
@@ -551,6 +680,21 @@ PanelWindow {
                     enabledChip: !!pop.state && pop.state.has_remote && !!pop.state.branch
                     onClicked: pop.push()
                 }
+            }
+
+            RowLayout {
+                visible: pop.prUrl !== ""
+                Layout.fillWidth: true
+                spacing: 8
+                UiText {
+                    Layout.fillWidth: true
+                    text: pop.prUrl
+                    color: pop.theme.accent
+                    font.pixelSize: 12
+                    elide: Text.ElideMiddle
+                }
+                Chip { implicitHeight: 26; label: "Buka PR"; onClicked: Qt.openUrlExternally(pop.prUrl) }
+                Chip { implicitHeight: 26; label: "Salin"; onClicked: Quickshell.execDetached(["wl-copy", "--", pop.prUrl]) }
             }
 
             UiText {
